@@ -211,6 +211,21 @@ def apply_lapse_deletion(particles, species, metric, static, dynamic, punctures)
     return surviving, punctures, capture
 
 
+def _point_charge_particles(position, charge, active):
+    """Wrap flat point charges as one-slot pseudo-species for the PIC kernels.
+
+    Each entry is its own species, so the per-species charge array carries its
+    signed macrocharge directly and neither weight nor mass takes part.
+    """
+    shape = (1, 1, 1, charge.size, 1, 3)
+    position = position.reshape(shape)
+    particles = TiledParticles(position, jnp.zeros_like(position),
+                               active.reshape(shape[:-1]))
+    one = jnp.ones_like(charge)
+    species = SpeciesConfig(charge, one, one, jnp.ones((charge.size, 3), bool))
+    return particles, species
+
+
 @partial(jax.jit, static_argnames="static")
 def puncture_current(punctures, endpoint, J, static, dynamic, *, captures=()):
     """Return densitized Esirkepov current for motion and charge transfer.
@@ -218,6 +233,11 @@ def puncture_current(punctures, endpoint, J, static, dynamic, *, captures=()):
     ``punctures`` is the interval-start state before all supplied captures.
     Every captured charge travels from its deletion position to its owner's
     endpoint. Filtering is applied once after the raw paths have been summed.
+
+    Every path is assumed to cross at most one cell, the same condition
+    particles satisfy under CFL, and nothing checks it at runtime. The
+    assumption also covers capture transfers, whose length is set by the
+    lapse-deletion geometry rather than by ``dt``.
     """
     endpoint = endpoint.position if isinstance(endpoint, Punctures) else endpoint
     center = jnp.mean(jnp.asarray(grid_domain_bounds(dynamic)), axis=1)
@@ -239,55 +259,15 @@ def puncture_current(punctures, endpoint, J, static, dynamic, *, captures=()):
     charge = jnp.where(jnp.all(jnp.isfinite(start) & jnp.isfinite(finish), axis=-1), charge, 0.)
     start = jnp.where((charge != 0.)[:, None], start, center)
     finish = jnp.where((charge != 0.)[:, None], finish, center)
-    zero = tuple(jnp.zeros_like(value) for value in J)
-
-    # Five-node Esirkepov stencils permit one anchor-cell crossing per segment.
-    # Each segment uses the full interval dt, so their divergences telescope.
-    spacing = jnp.asarray((dynamic.dx, dynamic.dy, dynamic.dz))
-    resolved = jnp.asarray(particle_active_axes((1, 1, 1), static.tile_shape))
-    cells = jnp.where(resolved, jnp.abs(finish - start) / spacing, 0.)
-    segments = jnp.maximum(1, jnp.floor(jnp.max(cells)).astype(jnp.int32) + 1)
-
-    # Bound the five-node stencil arrays independently of capture capacity.
-    # Padding carries no charge and stays at a finite point inside the grid.
-    batch_size = min(int(static.particle_batch_size), charge.size)
-    n_batches = (charge.size + batch_size - 1) // batch_size
-    padding = n_batches * batch_size - charge.size
-    start = jnp.concatenate((start, jnp.broadcast_to(center, (padding, 3))))
-    finish = jnp.concatenate((finish, jnp.broadcast_to(center, (padding, 3))))
-    charge = jnp.pad(charge, (0, padding))
-    one = jnp.ones(batch_size, dtype=charge.dtype)
-    update_axes = jnp.ones((batch_size, 3), bool)
-    shape = (1, 1, 1, batch_size, 1, 3)
-
-    def deposit_segment(i, total):
-        def deposit_batch(batch_index, total):
-            offset = batch_index * batch_size
-            batch_start = jax.lax.dynamic_slice_in_dim(start, offset, batch_size)
-            batch_finish = jax.lax.dynamic_slice_in_dim(finish, offset, batch_size)
-            batch_charge = jax.lax.dynamic_slice_in_dim(charge, offset, batch_size)
-
-            def deposit(total):
-                old_x = batch_start + (batch_finish - batch_start) * (i / segments)
-                new_x = batch_start + (batch_finish - batch_start) * ((i + 1) / segments)
-                image = wrap_puncture_positions(old_x, static, dynamic) - old_x
-                old_x, new_x = (old_x + image).reshape(shape), (new_x + image).reshape(shape)
-                active = (batch_charge != 0.).reshape(shape[:-1])
-                old = TiledParticles(old_x, jnp.zeros_like(old_x), active)
-                new = TiledParticles(new_x, jnp.zeros_like(new_x), active)
-                species = SpeciesConfig(batch_charge, one, one, update_axes)
-                # Each fresh batch is folded by Esirkepov; do not refold the sum.
-                current = Esirkepov_current(old, new, species, zero, static, dynamic)
-                return tuple(a + b for a, b in zip(total, current))
-
-            return jax.lax.cond(jnp.any(batch_charge != 0.), deposit,
-                                lambda total: total, total)
-
-        return jax.lax.fori_loop(0, n_batches, deposit_batch, total)
-
-    current = jax.lax.cond(jnp.any(charge != 0.),
-                           lambda _: jax.lax.fori_loop(0, segments, deposit_segment, zero),
-                           lambda _: zero, None)
+    # A single anchor-cell crossing is all the five-node stencil's rolled old
+    # weights can represent, and the periodic image keeps a seam-crossing pair
+    # contiguous so the halo fold returns the overshoot to the far wall.
+    image = wrap_puncture_positions(start, static, dynamic) - start
+    active = charge != 0.
+    old, species = _point_charge_particles(start + image, charge, active)
+    new, _ = _point_charge_particles(finish + image, charge, active)
+    # Esirkepov batches these paths itself and folds their halos once.
+    current = Esirkepov_current(old, new, species, J, static, dynamic)
     return tuple(filter_gr_grid(value, static, dynamic, tiled=True) for value in current)
 
 
@@ -309,11 +289,7 @@ def puncture_charge_density(punctures, rho, static, dynamic):
     origin = jnp.asarray([axis[1] for axis in dynamic.grids.center])
     position = jnp.where(punctures.active[:, None], punctures.position, origin)
     position = wrap_puncture_positions(position, static, dynamic)
-    position = position.reshape((1, 1, 1, punctures.active.size, 1, 3))
-    particles = TiledParticles(position, jnp.zeros_like(position),
-                               punctures.active.reshape(position.shape[:-1]))
-    one = jnp.ones_like(punctures.charge)
-    species = SpeciesConfig(jnp.where(punctures.active, punctures.charge, 0.), one,
-                            one, jnp.ones((one.size, 3), bool))
+    particles, species = _point_charge_particles(
+        position, jnp.where(punctures.active, punctures.charge, 0.), punctures.active)
     # compute_rho already applies the shared GR source filter.
     return compute_rho(particles, species, rho, static, dynamic)
