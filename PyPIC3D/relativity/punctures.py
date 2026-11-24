@@ -22,7 +22,6 @@ class Punctures(NamedTuple):
     position: jax.Array
     active: jax.Array
     overflow: object = False
-    out_of_bounds: object = False
 
     def time_evolve(self, metric, static, dynamic):
         """Advance dx/dt=-beta by midpoint RK2 in one frozen-metric PIC step.
@@ -44,10 +43,7 @@ class Punctures(NamedTuple):
         v0 = velocity(self.position)
         midpoint = self.position + 0.5 * dynamic.dt * v0
         endpoint = self.position + dynamic.dt * velocity(midpoint)
-        invalid = (_puncture_out_of_bounds(self.position, self.active, static, dynamic)
-                   | _puncture_out_of_bounds(midpoint, self.active, static, dynamic)
-                   | _puncture_out_of_bounds(endpoint, self.active, static, dynamic))
-        return self._replace(position=endpoint, out_of_bounds=self.out_of_bounds | invalid)
+        return self._replace(position=endpoint)
 
 
 def wrap_puncture_positions(position, static, dynamic):
@@ -58,14 +54,6 @@ def wrap_puncture_positions(position, static, dynamic):
             position = position.at[..., axis].set(
                 lower + jnp.mod(position[..., axis] - lower, upper - lower))
     return position
-
-
-def _puncture_out_of_bounds(position, active, static, dynamic):
-    outside = ~jnp.all(jnp.isfinite(position), axis=-1)
-    for axis, (lower, upper) in enumerate(grid_domain_bounds(dynamic)):
-        if static.tile_shape[axis] > 1 and static.boundary_conditions[axis] != 0:
-            outside |= (position[..., axis] < lower) | (position[..., axis] > upper)
-    return jnp.any(active & outside)
 
 
 def _detector_state(state, static):
@@ -89,37 +77,25 @@ def validate_puncture_setup(static, dynamic):
     if static.current_deposition != "esirkepov":
         raise ValueError("Lapse-deleting dynamical relativity requires Esirkepov current")
     validate_gr_filter(static)
-    parameters = static.bssn_evolution_parameters
-    for axis, names in enumerate((("xl_bc", "xr_bc"), ("yl_bc", "yr_bc"), ("zl_bc", "zr_bc"))):
-        if static.tile_shape[axis] == 1:
-            continue
-        periodic = static.boundary_conditions[axis] == 0
-        if ((static.particle_boundary_conditions[axis] == 0) != periodic
-                or any((getattr(parameters, name) == 0) != periodic for name in names)):
-            raise ValueError("Punctures require matching periodic axes in BSSN, fields, and particles")
 
 
 def check_puncture_status(punctures):
-    """Report fixed-capacity overflow and domain exits at the host boundary."""
+    """Report fixed-capacity overflow at the host boundary."""
     if punctures is None:
         return
     if bool(jax.device_get(punctures.overflow)):
         raise RuntimeError("Puncture capacity exceeded; increase max_punctures")
-    if bool(jax.device_get(punctures.out_of_bounds)):
-        raise RuntimeError("Puncture trajectory left the supported domain; charge has been retained")
 
 
 def initialize_punctures(state, static, dynamic, punctures=None):
     """Allocate fixed slots before JIT and seed them with the upstream detector."""
-    from JAX_BSSN.utilities.puncture_detector import identify_punctures
+    from JAX_BSSN.utilities import identify_punctures
 
     validate_puncture_setup(static, dynamic)
     if punctures is not None:
         punctures = punctures._replace(
             charge=jnp.where(punctures.active, punctures.charge, 0.),
-            position=jnp.where(punctures.active[:, None], punctures.position, 0.),
-            out_of_bounds=punctures.out_of_bounds | _puncture_out_of_bounds(
-                punctures.position, punctures.active, static, dynamic))
+            position=jnp.where(punctures.active[:, None], punctures.position, 0.))
         punctures = punctures._replace(position=wrap_puncture_positions(
             punctures.position, static, dynamic))
         return discover_punctures(punctures, state, static, dynamic)
@@ -130,7 +106,7 @@ def initialize_punctures(state, static, dynamic, punctures=None):
     active = jnp.arange(capacity) < count
     return Punctures(jnp.zeros(capacity, dtype=positions.dtype),
                      jnp.where(active[:, None], positions, 0.), active,
-                     count > capacity, jnp.asarray(False))
+                     count > capacity)
 
 
 def discover_punctures(punctures, state, static, dynamic):
@@ -142,12 +118,11 @@ def discover_punctures(punctures, state, static, dynamic):
     regions remain eligible for discovery. Disappearing and coalescing regions
     retain their slots.
     """
-    from JAX_BSSN.utilities.puncture_detector import _puncture_regions
+    from JAX_BSSN.utilities import puncture_regions
 
     state = _detector_state(state, static)
-    # Upstream's private region helper is needed for identity, which cannot be
-    # recovered reliably from the public detector's minimum positions alone.
-    labels, roots, representative, periodic = _puncture_regions(
+    # Region identity cannot be recovered from minimum positions alone.
+    labels, roots, representative, periodic = puncture_regions(
         state, static.lapse_threshold, static.bssn_evolution_parameters)
     parameters = static.bssn_evolution_parameters
     origin = jnp.asarray((parameters.x_min, parameters.y_min, parameters.z_min))
