@@ -4,7 +4,7 @@
 # Uniform coordinate sphere: rest mass=1, coordinate radius=10, total Q=0.2.
 # Cartesian lattice spacing=0.25; ADM mass and areal radius are measured outputs.
 # Keep the mesh and printed species values synchronized with initial_data.py.
-# A run to t=150 saves 150 snapshots (roughly 14 GB); this is a demo resolution.
+# A run to t=70 saves 70 snapshots;
 # Constant Maxwell halos are not an isolated-radiation boundary condition.
 
 
@@ -31,7 +31,7 @@ z_wind = 32.0
 
 
 dt = 0.05
-t_wind = 150.0
+t_wind = 70.0
 
 
 
@@ -69,7 +69,7 @@ verbose = false
 [plotting]
 
 
-plotting_interval = 20
+plotting_interval = 10
 plot_openpmd_fields = true
 plot_openpmd_particles = true
 plotchargedensity = true
