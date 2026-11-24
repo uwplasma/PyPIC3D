@@ -1,5 +1,5 @@
 # Run initial_data.py, then PyPIC3D --config charged_star.toml.
-# Lapse deletion removes charge without correcting fields.
+# Lapse deletion transfers charge to moving punctures using Esirkepov current.
 # Geometrized Gaussian units: G=c=1, total Q=sum(q*weight).
 # Uniform coordinate sphere: rest mass=1, coordinate radius=10, total Q=0.2.
 # Cartesian lattice spacing=0.25; ADM mass and areal radius are measured outputs.
@@ -57,7 +57,7 @@ kb = 1.0
 
 relativistic = true
 particle_pusher = "hybrid_boris_geodesic"
-current_calculation = "GR_direct_deposition"
+current_calculation = "esirkepov"
 filter_j = "none"
 shape_factor = 2
 guard_cells = 3

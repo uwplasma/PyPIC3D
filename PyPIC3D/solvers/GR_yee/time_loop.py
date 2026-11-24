@@ -30,6 +30,9 @@ def time_loop_static_metric(
     injection_key=None,
     step=0,
     injection_interval_steps=1,
+    punctures=None,
+    puncture_start=None,
+    puncture_captures=(),
 ):
     """
     Advance a tiled PIC system in a prescribed 3+1 metric.
@@ -50,8 +53,11 @@ def time_loop_static_metric(
     E/H use target-site lapse-metric coefficients and unlimited upstream
     reconstruction of the shift cross products, with velocity -beta. At least
     two guards are required. Native curls and time staggering are unchanged.
-    Empty particle storage takes a vacuum step, skipping the particle push,
-    deposition, current transform, and particle tile communication.
+    Empty particle storage skips the particle push, particle deposition,
+    current transform, and particle tile communication.
+    For dynamical lapse deletion, ``punctures`` appends the updated tracker to
+    the usual outputs. ``puncture_start`` precedes any deferred captures from
+    a metric rephase; their transfer current is included in this PIC interval.
     """
 
     if static_parameters.guard_cells < 2:
@@ -81,7 +87,23 @@ def time_loop_static_metric(
     D_n, B_n_minushalf, J_n_minushalf, rho, phi, external_fields, metric, previous_fields, overflow_previous = fields
     # unpack the fixed-metric field state
 
-    particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
+    tracking_punctures = static_parameters.solver == "dynamic_metric" and static_parameters.lapse_deleting
+    if tracking_punctures:
+        from PyPIC3D.relativity.punctures import (
+            apply_lapse_deletion, puncture_current, wrap_puncture_positions,
+        )
+        if punctures is None:
+            raise ValueError("Dynamical lapse deletion requires the puncture tracker for this PIC interval")
+        if current_transform is not None:
+            raise ValueError("Puncture sources require the matched GR current filter")
+        if puncture_start is None:
+            puncture_start = punctures
+        particles, punctures, capture = apply_lapse_deletion(
+            particles, species_config, metric, static_parameters, dynamic_parameters, punctures)
+        puncture_captures = puncture_captures + (capture,)
+        endpoint = punctures.time_evolve(metric, static_parameters, dynamic_parameters)
+    else:
+        particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
     # Remove particles already below the lapse threshold before gathering
     # forces, while retaining the current from the previous physical step.
 
@@ -138,9 +160,10 @@ def time_loop_static_metric(
             J_n_plushalf = current_transform(J_n_plushalf)
     else:
         # Storage shape is static under JIT, so vacuum runs never trace the
-        # particle kernels. Clear both time levels to exclude stale current.
+        # particle kernels. Retain the preceding puncture source when present.
         J_n_plushalf = tuple(jnp.zeros_like(component) for component in J_n_minushalf)
-        J_n_minushalf = J_n_plushalf
+        if not tracking_punctures:
+            J_n_minushalf = J_n_plushalf
         centered_overflow = False
 
     boundary_diagnostics = None
@@ -154,11 +177,26 @@ def time_loop_static_metric(
             static_parameters,
             dynamic_parameters,
         )
-        particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
+        if tracking_punctures:
+            # Assignment uses the puncture positions at the particle endpoint.
+            particles, endpoint, capture = apply_lapse_deletion(
+                particles, species_config, metric, static_parameters, dynamic_parameters, endpoint)
+            puncture_captures = puncture_captures + (capture,)
+        else:
+            particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
         # The completed trajectory has deposited its current. Test the final
         # position in its owning tile before the next particle push.
     overflow = overflow_previous | centered_overflow | fullstep_overflow
     # apply boundaries and restore full-step tile ownership for the next push while preserving all overflow events
+
+    if tracking_punctures:
+        source = puncture_current(puncture_start, endpoint, J_n_minushalf,
+                                  static_parameters, dynamic_parameters,
+                                  captures=puncture_captures)
+        J_n_plushalf = tuple(a + b for a, b in zip(J_n_plushalf, source))
+        # Deposit with unwrapped endpoints, then restore the periodic chart.
+        punctures = endpoint._replace(position=wrap_puncture_positions(
+            endpoint.position, static_parameters, dynamic_parameters))
 
 
     E_n = compute_covariant_E(
@@ -202,4 +240,6 @@ def time_loop_static_metric(
     # pack the fixed-metric field state
 
     result = (particles, fields, boundary_diagnostics) if return_diagnostics else (particles, fields)
+    if tracking_punctures:
+        result += (punctures,)
     return result + (injection_key, injection_counts) if pair_injector is not None else result
