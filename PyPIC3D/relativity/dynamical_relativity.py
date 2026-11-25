@@ -9,6 +9,8 @@ from PyPIC3D.boundary_conditions.grid_and_stencil import BC_ABSORBING, BC_CONSTA
 from PyPIC3D.boundary_conditions.lapse_deleting import lapse_deleting
 from PyPIC3D.boundary_conditions.staggered import refresh_fields
 from PyPIC3D.deposition.GR_direct_deposition import GR_direct_deposition
+from PyPIC3D.deposition.Esirkepov import Esirkepov_current
+from PyPIC3D.relativity.filtering import filter_gr_grid
 from PyPIC3D.pusher.hybrid_boris_geodesic import hybrid_boris_geodesic_push
 from PyPIC3D.relativity.core import Metric, YeeMetric, D_FIELD_LOCATIONS, B_FIELD_LOCATIONS
 from PyPIC3D.relativity.field_interpolation import location_interpolate
@@ -206,7 +208,7 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
     tracking_punctures = static_parameters.solver == "dynamic_metric" and static_parameters.lapse_deleting
     if tracking_punctures:
         from PyPIC3D.relativity.punctures import (
-            initialize_punctures, apply_lapse_deletion, puncture_current,
+            initialize_punctures, capture_particles,
             puncture_history_current, validate_puncture_setup, check_puncture_status,
         )
         validate_puncture_setup(static_parameters, dynamic_parameters)
@@ -228,9 +230,9 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
     if tracking_punctures:
         punctures = initialize_punctures(state, static_parameters, dynamic_parameters,
                                         punctures=bssn.punctures)
-        initial_punctures = punctures
-        particles, punctures, capture = apply_lapse_deletion(
-            particles, species, metric, static_parameters, dynamic_parameters, punctures)
+        initial_particles = particles
+        particles, punctures, owners = capture_particles(
+            particles, species, static_parameters, dynamic_parameters, punctures)
         bssn = bssn._replace(state=state, punctures=punctures)
         dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn)
         check_puncture_status(punctures)
@@ -250,8 +252,12 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
     if tracking_punctures:
         # Input D belongs to the original particle ensemble. Relocate captured
         # charge at the initial time before constructing the staggered history.
-        transfer = puncture_current(initial_punctures, punctures, zero,
-                                    static_parameters, native_parameters, captures=(capture,))
+        captured = particles._replace(active=owners >= 0)
+        capture_species = species._replace(update_x=jnp.ones_like(species.update_x))
+        transfer = Esirkepov_current(initial_particles, captured, capture_species, zero,
+                                     static_parameters, native_parameters)
+        transfer = tuple(filter_gr_grid(value, static_parameters, native_parameters, tiled=True)
+                         for value in transfer)
         D = tuple(value - 4 * jnp.pi * h * source for value, source in zip(D, transfer))
         D = refresh_fields(D, static_parameters, D_FIELD_LOCATIONS, "D", metric, da)
     current = zero
@@ -291,8 +297,8 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
     in coordinate velocity; it is not a new charge-conserving deposit. Direct
     currents retain the matched coupling filter in both generators. Particle
     gathers use that same filter without smoothing stored fields or geometry.
-    Supplying punctures for dynamical lapse deletion appends the updated tracker
-    and capture events. Their charge transfer enters the following PIC interval.
+    Punctures supply their motion current to both history generators. Capture
+    is handled by the following PIC interval, not by a metric change.
     """
     D, B, current, rho, phi, external, old_metric, history, overflow = fields
     previous_D, previous_B, common_B, h, absorber = history
@@ -300,16 +306,14 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
     native_parameters = dynamic_parameters._replace(dt=h)
     tracking_punctures = static_parameters.solver == "dynamic_metric" and static_parameters.lapse_deleting
     if tracking_punctures:
-        from PyPIC3D.relativity.punctures import apply_lapse_deletion, puncture_history_current
+        from PyPIC3D.relativity.punctures import puncture_history_current
 
         if punctures is None:
-            raise ValueError("Dynamical lapse deletion requires punctures and its returned capture events")
-        particles, punctures, capture = apply_lapse_deletion(
-            particles, species, new_metric, static_parameters, dynamic_parameters, punctures)
+            raise ValueError("Dynamical lapse deletion requires punctures for history currents")
     else:
         particles = lapse_deleting(particles, new_metric, static_parameters, dynamic_parameters)
-    # A committed geometry change can cross the lapse threshold without a
-    # position update. Mask before synchronizing with the old generator.
+    # Only standalone lapse deletion changes activity at a metric switch.
+    # Dynamical cell capture is deferred to the next physical PIC deposit.
     common_particles = (synchronize_particles(particles, species, fields, static_parameters, dynamic_parameters)
                         if synchronized_particles is None else synchronized_particles)
     if static_parameters.lapse_deleting:
@@ -354,4 +358,4 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
     common_B = refresh_fields(common_B, static_parameters, B_FIELD_LOCATIONS, "B", new_metric, ba)
     history = (previous_D, previous_B, common_B, h, absorber)
     result = particles, (D, B, current, rho, phi, external, new_metric, history, overflow)
-    return result + (punctures, (capture,)) if tracking_punctures else result
+    return result

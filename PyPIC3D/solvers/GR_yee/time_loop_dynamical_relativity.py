@@ -86,18 +86,14 @@ def time_loop_dynamical_relativity(
     state = prepare_geometry(bssn.state, time)
     if tracking_punctures:
         punctures = discover_punctures(punctures, state, static_parameters, dynamic_parameters)
-    interval_start = punctures
     # Usually this is the previously stored metric. Boundary/gauge callbacks
     # can change it, so align retained histories before the first PIC step.
     metric = build_bssn_metric(state, static_parameters, dynamic_parameters)
-    rephased = rephase_pic_state(
+    particles, fields = rephase_pic_state(
         particles, species_config, fields, metric, static_parameters, dynamic_parameters,
         punctures=punctures,
     )
-    particles, fields = rephased[:2]
-    captures = ()
     if tracking_punctures:
-        punctures, captures = rephased[2:]
         dynamic_parameters = dynamic_parameters._replace(
             bssn_parameters=bssn._replace(punctures=punctures))
 
@@ -128,7 +124,6 @@ def time_loop_dynamical_relativity(
     advanced = time_loop_static_metric(
         particles, species_config, pic_fields, static_parameters, pic_parameters,
         absorber=absorber, punctures=punctures,
-        puncture_start=interval_start, puncture_captures=captures,
     )
     particles, fields = advanced[:2]
     if tracking_punctures:
@@ -189,15 +184,10 @@ def time_loop_dynamical_relativity(
     final_state = prepare_geometry(final_state, time + dt)
 
     metric = build_bssn_metric(final_state, static_parameters, dynamic_parameters)
-    interval_start = punctures
-    rephased = rephase_pic_state(
+    particles, fields = rephase_pic_state(
         particles, species_config, fields, metric, static_parameters, dynamic_parameters,
         synchronized_particles=midpoint_particles, punctures=punctures,
     )
-    particles, fields = rephased[:2]
-    captures = ()
-    if tracking_punctures:
-        punctures, captures = rephased[2:]
 
     # Second PIC half-step with the updated metric and corrected histories.
     before = fields
@@ -207,7 +197,6 @@ def time_loop_dynamical_relativity(
     advanced = time_loop_static_metric(
         particles, species_config, pic_fields, static_parameters, pic_parameters,
         absorber=absorber, punctures=punctures,
-        puncture_start=interval_start, puncture_captures=captures,
     )
     particles, fields = advanced[:2]
     if tracking_punctures:

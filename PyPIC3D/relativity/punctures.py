@@ -6,7 +6,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
-from PyPIC3D.boundary_conditions.lapse_deleting import lapse_deleting
+from PyPIC3D.boundary_conditions.grid_and_stencil import compute_particle_anchor
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
 from PyPIC3D.deposition.rho import compute_rho
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
@@ -197,40 +197,51 @@ def discover_punctures(punctures, state, static, dynamic):
     return punctures._replace(overflow=punctures.overflow | (new_count > free_count))
 
 
-def apply_lapse_deletion(particles, species, metric, static, dynamic, punctures):
-    """Transfer each newly deleted macrocharge to its nearest active puncture.
+def capture_particles(particles, species, static, dynamic, punctures):
+    """Capture particles sharing an active puncture's deposition cell.
 
-    Retain particles until a puncture can own their charge. The saved owner is
-    also the destination of the capture current, even if tracks later move.
-
-    The capture tuple contains (removed, charge, position, owner_index), with
-    signed macrocharge, the deletion position, and -1 for unassigned owners.
+    Return inactive captured slots at their owner's nearest periodic image,
+    the updated signed charges, and owner indices (-1 for retained particles).
+    The caller retains the original activity for the final endpoint deposit.
     """
-    deletion_candidate = lapse_deleting(particles, metric, static, dynamic)
-    requested = particles.active & ~deletion_candidate.active
-    valid_owners = punctures.active & jnp.all(jnp.isfinite(punctures.position), axis=-1)
-    safe_positions = jnp.where(valid_owners[:, None], punctures.position, 0.)
+    valid = punctures.active & jnp.all(jnp.isfinite(punctures.position), axis=-1)
+    position = jnp.where(particles.active[..., None], particles.x, 0.)
+    owners = jnp.where(valid[:, None], punctures.position, 0.)
+    wrapped = wrap_puncture_positions(position, static, dynamic)
+    wrapped_owners = wrap_puncture_positions(owners, static, dynamic)
+    distance = position[..., None, :] - owners
+    same_cell = jnp.broadcast_to(valid, distance.shape[:-1])
 
-    # Choose the nearest owner using only resolved axes and periodic distances.
-    distance = jnp.where(particles.active[..., None], particles.x, 0.)[..., None, :] - safe_positions
     for axis, (lower, upper) in enumerate(grid_domain_bounds(dynamic)):
         if static.tile_shape[axis] == 1:
             distance = distance.at[..., axis].set(0.)
-        elif static.boundary_conditions[axis] == 0:
+            continue
+        grid = dynamic.grids.tiled_center_grid[axis][0, 0, 0]
+        cell = compute_particle_anchor(wrapped[..., axis], grid, static.shape_factor)
+        owner_cell = compute_particle_anchor(wrapped_owners[:, axis], grid, static.shape_factor)
+        if static.boundary_conditions[axis] == 0:
+            cell = jnp.mod(cell, static.tile_shape[axis])
+            owner_cell = jnp.mod(owner_cell, static.tile_shape[axis])
             width = upper - lower
             distance = distance.at[..., axis].set(
                 distance[..., axis] - width * jnp.floor(distance[..., axis] / width + .5))
-    owner_index = jnp.argmin(jnp.where(valid_owners, jnp.sum(distance**2, axis=-1), jnp.inf), axis=-1)
+        same_cell &= cell[..., None] == owner_cell
 
-    # Transfer signed macrocharge only when an owner is available.
-    removed = requested & jnp.any(valid_owners)
-    weighted_charge = species.charge * species.weight
-    charge = jnp.where(removed, weighted_charge[None, None, None, :, None], 0.)
-    captured = jnp.zeros_like(punctures.charge).at[owner_index.ravel()].add(charge.ravel())
-    punctures = punctures._replace(charge=punctures.charge + captured)
-    surviving = particles._replace(active=particles.active & ~removed)
-    capture = (removed, charge, particles.x, jnp.where(removed, owner_index, -1))
-    return surviving, punctures, capture
+    # argmin selects the first slot when eligible owners are equidistant.
+    owner = jnp.argmin(jnp.where(same_cell, jnp.sum(distance**2, axis=-1), jnp.inf), axis=-1)
+    captured = particles.active & jnp.any(same_cell, axis=-1)
+    charge = jnp.where(captured, (species.charge * species.weight)[None, None, None, :, None], 0.)
+    added_charge = jnp.zeros_like(punctures.charge).at[owner.ravel()].add(charge.ravel())
+    punctures = punctures._replace(charge=punctures.charge + added_charge)
+
+    # Keep the trajectory contiguous across a periodic seam before deposition.
+    center = jnp.mean(jnp.asarray(grid_domain_bounds(dynamic)), axis=1)
+    displacement = owners[owner] - position
+    displacement = wrap_puncture_positions(displacement + center, static, dynamic) - center
+    particles = particles._replace(
+        x=jnp.where(captured[..., None], position + displacement, particles.x),
+        active=particles.active & ~captured)
+    return particles, punctures, jnp.where(captured, owner, -1)
 
 
 def _point_charge_particles(position, charge, active):
@@ -249,53 +260,24 @@ def _point_charge_particles(position, charge, active):
 
 
 @partial(jax.jit, static_argnames="static")
-def puncture_current(punctures, endpoint, J, static, dynamic, *, captures=()):
-    """Return densitized Esirkepov current for motion and charge transfer.
+def puncture_current(punctures, endpoint, J, static, dynamic):
+    """Deposit motion of the charge present at the interval start.
 
-    ``punctures`` is the interval-start state before all supplied captures.
-    Every captured charge travels from its deletion position to its owner's
-    endpoint. Filtering is applied once after the raw paths have been summed.
-
-    Every path is assumed to cross at most one cell, the same condition
-    particles satisfy under CFL, and nothing checks it at runtime. The
-    assumption also covers capture transfers, whose length is set by the
-    lapse-deletion geometry rather than by ``dt``.
+    Newly captured charge arrives through each particle's final endpoint
+    deposit. Puncture motion obeys the ordinary one-anchor-crossing assumption.
     """
     endpoint = endpoint.position if isinstance(endpoint, Punctures) else endpoint
     center = jnp.mean(jnp.asarray(grid_domain_bounds(dynamic)), axis=1)
+    active = (punctures.active & (punctures.charge != 0.)
+              & jnp.all(jnp.isfinite(punctures.position) & jnp.isfinite(endpoint), axis=-1))
+    start = jnp.where(active[:, None], punctures.position, center)
+    finish = jnp.where(active[:, None], endpoint, center)
+    charge = jnp.where(active, punctures.charge, 0.)
 
-    # Collect the existing cloud motion and each captured charge's trajectory.
-    positions = [punctures.position]
-    endpoints = [endpoint]
-    charges = [jnp.where(punctures.active, punctures.charge, 0.)]
-    for removed, charge, position, owner in captures:
-        if not removed.size:
-            continue
-        assigned = removed & (owner >= 0)
-        start = jnp.where(assigned[..., None], position, center)
-        displacement = endpoint[jnp.clip(owner, 0, endpoint.shape[0] - 1)] - start
-        # Centered wrapping selects the minimum image on resolved periodic axes.
-        displacement = wrap_puncture_positions(displacement + center, static, dynamic) - center
-        positions.append(start.reshape(-1, 3))
-        endpoints.append((start + displacement).reshape(-1, 3))
-        charges.append(jnp.where(assigned, charge, 0.).reshape(-1))
-
-    # Keep inactive paths finite before the deposition kernels compute indices.
-    charge = jnp.concatenate(charges)
-    start, finish = jnp.concatenate(positions), jnp.concatenate(endpoints)
-    charge = jnp.where(jnp.all(jnp.isfinite(start) & jnp.isfinite(finish), axis=-1), charge, 0.)
-    active = charge != 0.
-    start = jnp.where(active[:, None], start, center)
-    finish = jnp.where(active[:, None], finish, center)
-
-    # A single anchor-cell crossing is all the five-node stencil's rolled old
-    # weights can represent, and the periodic image keeps a seam-crossing pair
-    # contiguous so the halo fold returns the overshoot to the far wall.
+    # Deposit unwrapped trajectories in the start point's periodic chart.
     image = wrap_puncture_positions(start, static, dynamic) - start
     old, species = _point_charge_particles(start + image, charge, active)
     new, _ = _point_charge_particles(finish + image, charge, active)
-
-    # Esirkepov batches these paths itself and folds their halos once.
     current = Esirkepov_current(old, new, species, J, static, dynamic)
     return tuple(filter_gr_grid(value, static, dynamic, tiled=True) for value in current)
 
