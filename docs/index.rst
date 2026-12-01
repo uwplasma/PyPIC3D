@@ -96,6 +96,7 @@ Contents
    chargeconservation
    grid
    particles
+   collisions
    demos
    architecture
    development
