@@ -78,6 +78,7 @@ one JAX device:
    [plotting]
    plotting_interval = 10
    plot_openpmd_particles = false
+   particle_dump_stride = 1
    plot_openpmd_fields = false
    plotvelocities = false
    plotchargedensity = false
@@ -249,6 +250,12 @@ asynchronous queues, including when it spans several devices or processes.
 host snapshots, not the number of output files. A full queue waits for disk
 writes; larger queues retain more host memory.
 
+Set ``particle_dump_stride = 10`` under ``[plotting]`` to save active particles
+at indices 0, 10, 20, and so on in both initial and periodic particle dumps.
+The default of 1 saves every active particle. Each process counts each species
+separately in tile and slot order, skipping inactive slots. The sample can
+change between dumps as particles move between tiles. Each saved particle
+retains its original weight. Field diagnostics still use the full population.
 
 Field output contains ``E``, ``B``, and ``J``. ``plotchargedensity = true``
 deposits the scalar charge-density mesh ``rho`` from the current particle

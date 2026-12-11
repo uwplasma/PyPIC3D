@@ -503,7 +503,8 @@ def _particle_shards_by_index(shards):
 
 
 def _iter_snapshot_particle_chunks(
-    snapshot, static_parameters, dynamic_parameters, *, include_tile_index=False, species_index=None,
+    snapshot, static_parameters, dynamic_parameters, *, first_in_tile, particle_dump_stride,
+    include_tile_index=False, species_index=None,
 ):
     x_shards = _particle_shards_by_index(snapshot.x_shards)
     u_shards = _particle_shards_by_index(snapshot.u_shards)
@@ -548,19 +549,21 @@ def _iter_snapshot_particle_chunks(
                         if species_index is not None and species != species_index:
                             continue
                         active = np.asarray(active_chunk[tx, ty, tz, local_s], dtype=bool)
-                        n_active = int(np.count_nonzero(active))
-                        if n_active == 0:
+                        tile = (tx0 + tx, ty0 + ty, tz0 + tz)
+                        first = first_in_tile[tile][species]
+                        slots = np.flatnonzero(active)[first::particle_dump_stride]
+                        if slots.size == 0:
                             continue
 
-                        x_live = np.asarray(x_chunk[tx, ty, tz, local_s], dtype=np.float64)[active]
-                        u_live = np.asarray(u_chunk[tx, ty, tz, local_s], dtype=np.float64)[active]
+                        x_live = np.asarray(x_chunk[tx, ty, tz, local_s], dtype=np.float64)[slots]
+                        u_live = np.asarray(u_chunk[tx, ty, tz, local_s], dtype=np.float64)[slots]
 
-                        charge = np.full(n_active, float(species_charge[species]), dtype=np.float64)
-                        mass = np.full(n_active, float(species_mass[species]), dtype=np.float64)
-                        weight = np.full(n_active, float(species_weight[species]), dtype=np.float64)
+                        charge = np.full(slots.size, float(species_charge[species]), dtype=np.float64)
+                        mass = np.full(slots.size, float(species_mass[species]), dtype=np.float64)
+                        weight = np.full(slots.size, float(species_weight[species]), dtype=np.float64)
 
                         if metric_momentum:
-                            gamma = np.asarray(gamma_chunk[tx, ty, tz, local_s], dtype=np.float64)[active]
+                            gamma = np.asarray(gamma_chunk[tx, ty, tz, local_s], dtype=np.float64)[slots]
                             momentum = u_live * mass[:, None]
                             x_diagnostic = x_live
                             # Covariant u_i already includes Gamma; use stored positions.
@@ -572,7 +575,7 @@ def _iter_snapshot_particle_chunks(
 
                         chunk = species, x_diagnostic, momentum, charge, mass, weight, gamma
                         if include_tile_index:
-                            yield (tx0 + tx, ty0 + ty, tz0 + tz, species), chunk
+                            yield (*tile, species), chunk
                         else:
                             yield chunk
 
@@ -639,6 +642,7 @@ def _store_particle_record_chunk(
 
 def write_tiled_particle_snapshot_to_iteration(
     iteration, snapshot, static_parameters, dynamic_parameters, dtype=np.float64, species_index=None,
+    particle_dump_stride=1,
 ):
     """Compact local slots into locally sized records kept in global tile order.
 
@@ -664,11 +668,17 @@ def write_tiled_particle_snapshot_to_iteration(
 
     owned = sorted(local_counts)
     owned_ids = np.asarray([np.ravel_multi_index(tile, tile_counts) for tile in owned], dtype=np.int64)
-    offsets, running = {}, np.zeros(n_species, dtype=np.int64)
+    first_in_tile, offsets = {}, {}
+    active_total = np.zeros(n_species, dtype=np.int64)
+    totals = np.zeros(n_species, dtype=np.int64)
     for tile in owned:
-        offsets[tile] = running.copy()
-        running = running + local_counts[tile]
-    totals = running
+        # Continue each species' stride across this process's tiles in dump order.
+        first_in_tile[tile] = (-active_total) % particle_dump_stride
+        active_total += local_counts[tile]
+        offsets[tile] = totals
+        # The last active index is active_total - 1; keep indices 0, N, 2N, ...
+        totals = 1 + (active_total - 1) // particle_dump_stride
+        local_counts[tile] = totals - offsets[tile]
 
     _set_iteration_ownership(
         iteration,
@@ -694,6 +704,7 @@ def write_tiled_particle_snapshot_to_iteration(
     stored = [0] * n_species
     for tile_species, chunk in _iter_snapshot_particle_chunks(
         snapshot, static_parameters, dynamic_parameters, include_tile_index=True, species_index=species_index,
+        first_in_tile=first_in_tile, particle_dump_stride=particle_dump_stride,
     ):
         species, x, momentum, charge, mass, weight, gamma = chunk
         species_group = iteration.particles[snapshot.species_names[species].replace(" ", "_")]
@@ -727,6 +738,7 @@ def write_tiled_particle_snapshot_openpmd(
     dynamic_parameters,
     file_extension=".bp",
     dtype=np.float64,
+    particle_dump_stride=1,
 ):
     series = _open_openpmd_series(output_dir, filename, file_extension=file_extension)
 
@@ -742,6 +754,7 @@ def write_tiled_particle_snapshot_openpmd(
             static_parameters,
             dynamic_parameters,
             dtype=dtype,
+            particle_dump_stride=particle_dump_stride,
         )
 
         series.flush()
@@ -758,6 +771,7 @@ def write_openpmd_initial_particles(
     species_config=None,
     species_names=None,
     metric=None,
+    particle_dump_stride=1,
 ):
     """Write initial owned particle chunks to the existing per-species files."""
     from PyPIC3D.diagnostics.async_writer import make_tiled_particle_snapshot
@@ -782,7 +796,8 @@ def write_openpmd_initial_particles(
             iteration.dt = float(dynamic_parameters.dt)
             iteration.time_unit_SI = 1.0
             buffers = write_tiled_particle_snapshot_to_iteration(
-                iteration, snapshot, static_parameters, dynamic_parameters, species_index=species)
+                iteration, snapshot, static_parameters, dynamic_parameters, species_index=species,
+                particle_dump_stride=particle_dump_stride)
             series.flush()
         finally:
             _close_openpmd_series(series)
