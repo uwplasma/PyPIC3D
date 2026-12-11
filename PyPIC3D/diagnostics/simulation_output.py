@@ -118,6 +118,7 @@ def open_simulation_output(static_parameters, dynamic_parameters, plotting_param
                 filename="particles",
                 file_extension=".h5",
                 queue_size=int(plotting_parameters.get("openpmd_particle_queue_size", 2)),
+                particle_dump_stride=int(plotting_parameters.get("particle_dump_stride", 1)),
             )
         yield field_writer, particle_writer
     except BaseException as exc:

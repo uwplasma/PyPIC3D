@@ -117,7 +117,7 @@ class ShardedOpenPMDTests(ShardedOpenPMDTestsFixtures, unittest.TestCase):
         particles, species, names = particle_fixture(static)
         with tempfile.TemporaryDirectory() as folder:
             openPMD.write_openpmd_initial_particles(particles, static, dynamic, folder,
-                species_config=species, species_names=names)
+                species_config=species, species_names=names, particle_dump_stride=2)
             snapshot = async_writer.make_tiled_particle_snapshot(particles, step=0, time=0.,
                 species_config=species, species_names=names, initial=True)
             openPMD.write_tiled_particle_snapshot_openpmd(snapshot, output_dir=folder, filename="explicit_initial",
@@ -130,9 +130,35 @@ class ShardedOpenPMDTests(ShardedOpenPMDTestsFixtures, unittest.TestCase):
                 self.assertEqual(time, 0.)
                 mask = particles.active[:, :, :, index, :].reshape(-1)
                 expected = particles.x[:, :, :, index, :, 0].reshape(-1)[mask]
-                self.assert_close(records[name]["position/x"], expected)
+                self.assertTrue(jnp.array_equal(records[name]["position/x"], expected[::2]))
                 for record_name, values in records[name].items():
-                    self.assert_close(values, explicit[name][record_name])
+                    self.assertTrue(jnp.array_equal(values, explicit[name][record_name][::2]))
+
+    def test_periodic_particle_stride_matches_full_records(self):
+        self.require_two_devices()
+        static, dynamic = parameters()
+        particles, species, names = particle_fixture(static)
+        gamma = shard(1. + jnp.arange(particles.active.size).reshape(particles.active.shape) / 20., static)
+        with tempfile.TemporaryDirectory() as folder:
+            for stride in (None, 1, 2, 10):
+                options = {} if stride is None else {"particle_dump_stride": stride}
+                filename = f"particles_{stride}"
+                writer = async_writer.create_async_tiled_openpmd_particle_writer(
+                    static, dynamic, folder, filename=filename, **options)
+                try:
+                    writer.enqueue_particles(particles, step=2, time=.4, species_config=species,
+                                             species_names=names, gamma=gamma)
+                finally:
+                    writer.close()
+                records, time = read_particle_records(Path(folder) / (filename + ".h5"), step=2)
+                self.assertEqual(time, .4)
+                if stride is None:
+                    full = records
+                    continue
+                for species_name, components in full.items():
+                    for component, values in components.items():
+                        with self.subTest(stride=stride, species=species_name, component=component):
+                            self.assertTrue(jnp.array_equal(records[species_name][component], values[::stride]))
 
     def test_bounded_async_particle_queue_keeps_each_iteration_snapshot(self):
         self.require_two_devices()
