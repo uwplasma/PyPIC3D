@@ -48,8 +48,9 @@ environment overrides still work:
 
    JAX_PLATFORMS=cuda python -m unittest tests.light_tests.code_tests.boris_test
 
-PRs run the ``ci`` workflow and only the light tier. Weekly ``Test Coverage``
-runs both tiers on Sunday at 06:17 UTC. Both workflows support manual dispatch,
+PRs run the ``ci`` workflow and only the light tier, on a GitHub-hosted Ubuntu
+runner (CPU). Weekly ``Test Coverage`` runs both tiers on Sunday at 06:17 UTC on
+the self-hosted Linux runner labeled ``pypic``. Both workflows support manual dispatch,
 install the optional relativity dependency, and use isolated virtual environments
 with the existing bounded runner-local compilation cache. Ordinary tests use CUDA
 when available; distributed tests use eight CPU devices unless at least eight
