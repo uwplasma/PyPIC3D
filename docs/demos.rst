@@ -1,7 +1,7 @@
 Demos
 =====
 
-Runnable examples live under ``demos/``, grouped into four families by solver:
+Runnable examples live under ``demos/``, grouped into five families by solver:
 
 .. list-table::
    :header-rows: 1
@@ -13,6 +13,9 @@ Runnable examples live under ``demos/``, grouped into four families by solver:
    * - ``demos/standard_yee/``
      - ``electrodynamic_yee``
      - two-stream, Weibel, Orszag-Tang, Harris reconnection
+   * - ``demos/collisions/``
+     - ``electrodynamic_yee`` or 0-D (collisions only)
+     - two-stream with MCC, MCC Maxwellianization, binary relaxation, equilibration
    * - ``demos/dark_matter/``
      - ``dark_matter_yee``
      - dark two-stream, dark Harris reconnection
@@ -82,6 +85,63 @@ Harris-Sheet Reconnection
    python initial_data.py
    PyPIC3D --config harris_current.toml
    python analyze_data.py
+
+Collisions
+----------
+
+These demos use the binary and background MCC collisions described in
+:doc:`collisions`. Run them from the repository root; outputs are written to
+``outputs/``.
+
+Two-Stream Instability with MCC
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. figure:: images/collisions_two_stream_mcc.png
+   :alt: Two-stream instability with and without electron-neutral MCC collisions
+   :align: center
+   :width: 80%
+
+   Electron-neutral collisions suppress the two-stream instability.
+
+The same two-stream setup is run without and with electron-argon MCC
+(``elastic`` and ``excitation``), then compared:
+
+.. code-block:: bash
+
+   PyPIC3D --config demos/collisions/two_stream_mcc/two_stream.toml
+   PyPIC3D --config demos/collisions/two_stream_mcc/two_stream_mcc.toml
+   python demos/collisions/two_stream_mcc/plot.py
+
+MCC Maxwellianization
+~~~~~~~~~~~~~~~~~~~~~
+
+Argon ions with a uniform velocity distribution relax to the Maxwellian of a
+300 K argon bath:
+
+.. code-block:: bash
+
+   python demos/collisions/mcc_maxwellian/mcc_maxwellian.py
+
+Binary Relaxation
+~~~~~~~~~~~~~~~~~
+
+Electron-positron thermalization and two-species temperature equilibration
+from binary collisions, compared with the Spitzer rate. ``--plot`` redraws the
+figures from saved runs:
+
+.. code-block:: bash
+
+   python demos/collisions/binary_relaxation/binary_relaxation.py
+
+Equilibration
+~~~~~~~~~~~~~
+
+Thermalization, electron-ion equilibration, Maxwellianization and relaxation in
+a neutral bath, each compared with theory in one figure:
+
+.. code-block:: bash
+
+   python demos/collisions/equilibration/equilibration.py
 
 Dark Sector
 -----------
