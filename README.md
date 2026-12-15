@@ -141,8 +141,7 @@ JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 JAX_NUM_CPU_DEVICES=8 python -m unittest disc
 
 Code tests exercise one-tile API contracts; physics tests check one-tile numerical
 and physical behavior. All decomposition comparisons, communication, and
-synthetic multi-tile cases belong in distributed tests, in either tier. See
-[test suite ownership](tests/README.md) for shared fixture conventions and
+synthetic multi-tile cases belong in distributed tests, in either tier. See 
 `docs/development.rst` for coverage and timing guidance.
 
 ## Build Docs
@@ -153,14 +152,17 @@ python -m sphinx -b html -W --keep-going docs docs/_build/html
 ```
 
 ## Next Stages ##
-- [X] Charged star collapse with dynamic metrics using BSSN.
-- [ ] Charged puncture collapse with dynamic metrics using BSSN.
-- [X] 3+1 Curvilinear PIC with static metrics.
-- [X] 3+1 Curvilinear PIC with dynamic metrics using BSSN.
-- [X] Kinetically mixed Maxwell-Proca dark photon sector.
-- [X] Harris Current Sheet Demonstration.
-- [X] Orszag-Tang Vortex Demonstration.
-- [ ] Fixed mesh refinement for both standard and 3+1 curvilinear PIC.
+- [X] Standard Yee PIC in 1D, 2D, and 3D.
+- [X] Curvilinear PIC with static metrics.
+- [X] Curvilinear PIC with dynamic metrics using BSSN.
+- [ ] Cartoon PIC with dynamic metrics using BSSN.
+- [ ] Langmuir Proca wave dark photon heating.
+- [ ] Full Kerr-Newman collapse.
+- [ ] Fixed mesh refinement for standard Yee PIC.
+- [ ] Fixed mesh refinement for curvilinear PIC.
+- [ ] Fixed mesh refinement for cartoon PIC.
+- [ ] GR Collisions.
+
 
 
 

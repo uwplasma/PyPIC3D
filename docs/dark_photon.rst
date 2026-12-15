@@ -3,30 +3,6 @@ Dark Photon Sector
 
 ``solver = "dark_matter_yee"`` evolves a massive, kinetically mixed vector
 field alongside the ordinary Maxwell fields. The model is a hidden ``U(1)`` 
-gauge field :math:`A'^\mu` that mixes kinetically with ordinary electromagnetism. [1]_
-In the kinetically mixed basis the Lagrangian is
-
-.. math::
-
-   \mathcal{L} ={}&
-   -\frac{1}{4} F_{\alpha\beta} F^{\alpha\beta}
-   -\frac{1}{4} F'_{\alpha\beta} F'^{\alpha\beta}
-   -\frac{\mu^2}{2} A'_{\alpha} A'^{\alpha} \\
-   &+\frac{\sin\chi_0}{2} F'_{\alpha\beta} F^{\alpha\beta}
-   -J^{\alpha} A_{\alpha}.
-
-
-PyPIC3D solves this in the **mass eigenbasis**, reached by the shift
-:math:`A=\tilde A-\sin\chi_0\tilde A' + \mathcal{O}(\sin^2\chi_0)`, :math:`A'=\tilde A'`. [1]_ That
-diagonalizes both the kinetic and the mass terms, leaving :math:`\tilde A`
-massless and :math:`\tilde A'` a pure Proca field of mass :math:`m`, and moves
-the entire mixing into the matter coupling:
-
-Dark Photon Sector
-==================
-
-``solver = "dark_matter_yee"`` evolves a massive, kinetically mixed vector
-field alongside the ordinary Maxwell fields. The model is a hidden ``U(1)`` 
 gauge field :math:`A'^\mu` that mixes kinetically with ordinary electromagnetism. [1]_ 
 In the kinetically mixed basis the Lagrangian is
 
