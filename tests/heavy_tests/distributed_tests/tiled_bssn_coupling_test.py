@@ -202,31 +202,39 @@ class TiledBSSNCouplingTest(unittest.TestCase):
         single, tiled = (coupled_example(n, particles=True, crossing=True) for n in (1, 2))
         module = importlib.import_module("PyPIC3D.solvers.GR_yee.time_loop_dynamical_relativity")
         parallel = importlib.import_module("JAX_BSSN.parallel")
-        serial_rhs = module.compute_bssn_rhs_with_matter
-        tiled_rhs = parallel.compute_tiled_bssn_rhs_with_matter
         results, stages = [], []
         gathers = []
         for static, dynamic, particles, species, fields in (single, tiled):
+            if static.field_mesh.size > 1:
+                owner, name = parallel, "compute_tiled_bssn_rhs_with_matter"
+            else:
+                owner, name = module, "compute_bssn_rhs_with_matter"
+            compute_rhs = getattr(owner, name)
             records = []
 
-            def record_serial(state, parameters, *sources):
-                rhs = serial_rhs(state, parameters, *sources)
+            def record_rhs(state, *args, **kwargs):
+                rhs = compute_rhs(state, *args, **kwargs)
                 records.append((state, rhs))
                 return rhs
 
-            def record_tiled(state, parameters, *sources, **layout):
-                rhs = tiled_rhs(state, parameters, *sources, **layout)
-                records.append((state, rhs))
-                return rhs
+            # The scan body traces only once. Export the actual stage and RHS
+            # through scan outputs in this test alone, keeping them sharded.
+            def record_scan(stage_step, initial, coefficients, **kwargs):
+                def record_stage(carry, coeff):
+                    updated, output = stage_step(carry, coeff)
+                    self.assertIsNone(output)
+                    return updated, records.pop()
+
+                final, history = jax.lax.scan(record_stage, initial, coefficients, **kwargs)
+                records.append(history)
+                return final, None
 
             def recorded_step(p, f, d):
                 result = time_loop_dynamical_relativity(p, species, f, static, d)
-                return result, tuple(records)
+                return result, records.pop()
 
-            step = jax.jit(recorded_step)
-            with patch.object(module, "compute_bssn_rhs_with_matter", record_serial), \
-                 patch.object(parallel, "compute_tiled_bssn_rhs_with_matter", record_tiled):
-                lowered = step.lower(particles, fields, dynamic)
+            with patch.object(owner, name, record_rhs), patch.object(module, "scan", record_scan):
+                lowered = jax.jit(recorded_step).lower(particles, fields, dynamic)
             compiled = lowered.compile()
             result, record = compiled(particles, fields, dynamic)
             jax.block_until_ready(result)
@@ -236,10 +244,9 @@ class TiledBSSNCouplingTest(unittest.TestCase):
                 executable = compiled.as_text().lower()
                 gathers = [line.strip() for line in executable.splitlines() if "all-gather(" in line]
                 self.assertTrue("collective-permute(" in executable)
-        self.assertEqual(len(stages[1]), 4)
-        for actual_stage, expected_stage in zip(stages[1], stages[0]):
-            for actual, expected in zip(jax.tree.leaves(actual_stage), jax.tree.leaves(expected_stage)):
-                self.assertClose(gather_bssn(actual, tiled[0]), expected)
+        for actual, expected in zip(jax.tree.leaves(stages[1]), jax.tree.leaves(stages[0])):
+            self.assertEqual(actual.shape[0], 4)
+            self.assertClose(gather_bssn(actual, tiled[0]), expected)
         particle_records = []
         for result in results:
             x = jnp.asarray(jax.device_get(result[0].x)).reshape(-1, 3)
