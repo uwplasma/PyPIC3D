@@ -314,8 +314,9 @@ class TestBorisMethods(unittest.TestCase):
         self.assertGreater(newvx[1], newvx[0])
         # check that the second particle has a greater x velocity
         # than the first particle
+        self.assertTrue(jnp.allclose(newvy, jnp.zeros(2)))
         self.assertTrue(jnp.allclose(newvz, jnp.zeros(2)))
-        # check the z velocity of both particles is still zero
+        # check the z and y velocity of both particles is still zero
 
 
 if __name__ == "__main__":
