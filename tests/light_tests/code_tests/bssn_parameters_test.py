@@ -51,6 +51,16 @@ class BSSNParametersTest(unittest.TestCase):
                     self.assertEqual(params.gauge, code)
                     assert jnp.allclose(evolve_lapse(bssn.state, params), rate, rtol=0., atol=1.e-13)
 
+            non_uniform_K = jnp.linspace(0, 1, state.trace_K.size).reshape(state.trace_K.shape)
+            # Check that cosmological slicing uses the mean of K, not the local value.
+            jnp.save(metric["trace_K"], non_uniform_K)
+            mean_K = float(jnp.mean(non_uniform_K))
+            updated, bssn = load_bssn_parameters_from_toml(
+                {"metric": dict(metric, gauge="cosmological")}, static, dynamic)
+            params = updated.bssn_evolution_parameters
+            assert jnp.allclose(evolve_lapse(bssn.state, params,), -2. * (non_uniform_K - mean_K), rtol=0., atol=1.e-14)
+            # check that non-uniform K values are averaged correctly for cosmological slicing
+
         with self.assertRaisesRegex(ValueError, "gauge must be"):
             load_bssn_parameters_from_toml({"metric": {"gauge": "unknown"}}, static, dynamic)
 
