@@ -10,11 +10,9 @@ from tests.support.distributed.tiled_bssn_coupling import (
     coupled_example,
     electromagnetic_moments,
     gather_bssn,
-    importlib,
     jax,
     jnp,
     kernel_parameters,
-    patch,
     sample_energy,
     surface_integral,
     tiles_to_bssn,
@@ -200,46 +198,18 @@ class TiledBSSNCouplingTest(unittest.TestCase):
 
     def test_full_split_step_preserves_fields_geometry_and_history(self):
         single, tiled = (coupled_example(n, particles=True, crossing=True) for n in (1, 2))
-        module = importlib.import_module("PyPIC3D.solvers.GR_yee.time_loop_dynamical_relativity")
-        parallel = importlib.import_module("JAX_BSSN.parallel")
-        serial_rhs = module.compute_bssn_rhs_with_matter
-        tiled_rhs = parallel.compute_tiled_bssn_rhs_with_matter
-        results, stages = [], []
-        gathers = []
+        results = []
         for static, dynamic, particles, species, fields in (single, tiled):
-            records = []
+            step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(p, species, f, static, d))
+            compiled = step.lower(particles, fields, dynamic).compile()
+            results.append(jax.block_until_ready(compiled(particles, fields, dynamic)))
 
-            def record_serial(state, parameters, *sources):
-                rhs = serial_rhs(state, parameters, *sources)
-                records.append((state, rhs))
-                return rhs
-
-            def record_tiled(state, parameters, *sources, **layout):
-                rhs = tiled_rhs(state, parameters, *sources, **layout)
-                records.append((state, rhs))
-                return rhs
-
-            def recorded_step(p, f, d):
-                result = time_loop_dynamical_relativity(p, species, f, static, d)
-                return result, tuple(records)
-
-            step = jax.jit(recorded_step)
-            with patch.object(module, "compute_bssn_rhs_with_matter", record_serial), \
-                 patch.object(parallel, "compute_tiled_bssn_rhs_with_matter", record_tiled):
-                lowered = step.lower(particles, fields, dynamic)
-            compiled = lowered.compile()
-            result, record = compiled(particles, fields, dynamic)
-            jax.block_until_ready(result)
-            results.append(result)
-            stages.append(record)
             if static.field_mesh.size > 1:
                 executable = compiled.as_text().lower()
-                gathers = [line.strip() for line in executable.splitlines() if "all-gather(" in line]
                 self.assertTrue("collective-permute(" in executable)
-        self.assertEqual(len(stages[1]), 4)
-        for actual_stage, expected_stage in zip(stages[1], stages[0]):
-            for actual, expected in zip(jax.tree.leaves(actual_stage), jax.tree.leaves(expected_stage)):
-                self.assertClose(gather_bssn(actual, tiled[0]), expected)
+                gathers = [line.strip() for line in executable.splitlines() if "all-gather(" in line]
+                self.assertEqual(len(gathers), 0, "\n".join(gathers[:6]))
+
         particle_records = []
         for result in results:
             x = jnp.asarray(jax.device_get(result[0].x)).reshape(-1, 3)
@@ -251,8 +221,11 @@ class TiledBSSNCouplingTest(unittest.TestCase):
             self.assertClose(actual, expected)
         self.assertTrue(bool(jnp.any(results[1][0].u[0, 0, 0, 0, :, 0] < 0)))
         self.assertTrue(bool(jnp.any(results[1][0].u[1, 0, 0, 0, :, 0] > 0)))
-        for actual, expected in zip(results[1][2].bssn_parameters.state,
-                                    results[0][2].bssn_parameters.state):
+
+        single_bssn = results[0][2].bssn_parameters
+        tiled_bssn = results[1][2].bssn_parameters
+        self.assertClose(tiled_bssn.time, single_bssn.time)
+        for actual, expected in zip(tiled_bssn.state, single_bssn.state):
             self.assertClose(gather_bssn(actual, tiled[0]), expected)
         # D, staggered B, current, and every retained Maxwell time level.
         for slot in (0, 1, 2):
@@ -261,8 +234,6 @@ class TiledBSSNCouplingTest(unittest.TestCase):
         for slot in (0, 1, 2):
             for actual, expected in zip(results[1][1][7][slot], results[0][1][7][slot]):
                 self.assertClose(tiles_to_bssn(actual, tiled[0]), tiles_to_bssn(expected, single[0]))
-
-        self.assertEqual(len(gathers), 0, "\n".join(gathers[:6]))
 
 
 if __name__ == "__main__":

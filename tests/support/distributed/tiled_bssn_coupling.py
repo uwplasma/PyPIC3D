@@ -4,8 +4,6 @@ Run with JAX_NUM_CPU_DEVICES=2 on a CPU host.
 """
 
 import unittest
-from unittest.mock import patch
-import importlib
 
 import jax
 import jax.numpy as jnp
