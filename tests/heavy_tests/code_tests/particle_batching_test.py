@@ -6,6 +6,8 @@ import numpy as np
 
 from PyPIC3D.deposition.J_from_rhov import J_from_rhov
 from PyPIC3D.deposition.rho import compute_rho
+from PyPIC3D.particles.particle_batching import loop_particle_batches
+from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
 from PyPIC3D.pusher.particle_push import particle_push
 from tests.kernel_fixtures import (
     build_tiled_particles,
@@ -124,6 +126,22 @@ class TestParticleBatching(unittest.TestCase):
         fd = (f(1.0 + h) - f(1.0 - h)) / (2 * h)
         grad = jax.jit(jax.jacrev(site_scalars))(1.0)
         np.testing.assert_allclose(grad, fd, rtol=1.0e-8)
+
+
+    def test_zero_capacity_returns_the_carry(self):
+        carry = jnp.arange(3.0)
+        self.assertIs(loop_particle_batches(None, carry, jnp.asarray(0), 0, 0), carry)
+        static, dynamic = kernel_parameters(Nx=4, Ny=1, Nz=1, tile_shape=(4, 1, 1), dt=0.01,
+                                            x_wind=1.0, y_wind=1.0, z_wind=1.0, particle_batch_size=2)
+        x = jnp.zeros((1, 1, 1, 0, 0, 3))
+        particles = TiledParticles(x, x, jnp.zeros(x.shape[:-1], dtype=bool))
+        empty = jnp.zeros((0,))
+        species = SpeciesConfig(empty, empty, empty, jnp.zeros((0, 3), dtype=bool))
+        E = empty_tiled_vector(static, dynamic)
+        self.assertEqual(particle_push(particles, species, E, E, static, dynamic).u.shape, x.shape)
+        rho0 = empty_tiled_scalar(static, dynamic)
+        self.assertFalse(jnp.any(compute_rho(particles, species, rho0, static, dynamic)))
+        self.assertFalse(any(jnp.any(c) for c in J_from_rhov(particles, species, E, static, dynamic)))
 
 
 if __name__ == "__main__":

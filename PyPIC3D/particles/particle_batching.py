@@ -53,6 +53,8 @@ def loop_particle_batches(body, carry, n_active, batch_size, particle_capacity, 
     bound becomes the maximum over tiles, which keeps the skip a real branch.
     """
 
+    if particle_capacity == 0:
+        return carry
     n_batches = number_of_particle_batches(n_active, batch_size)
     if axis_names:
         n_batches = jax.lax.pmax(n_batches, axis_names)
