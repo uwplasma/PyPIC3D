@@ -87,6 +87,44 @@ class TestParticleBatching(unittest.TestCase):
         self.assert_tree_allclose(current_batched, current_full)
         self.assert_tree_allclose(rho_batched, rho_full)
 
+    def test_reverse_mode_gradients_match_central_differences(self):
+        # Three batches of three slots for four active particles: the second batch
+        # is padded and the third is skipped. Positions stay at least 0.02 from every
+        # cell centre and vertex, so the linear shapes are smooth in the parameter.
+        static, dynamic = kernel_parameters(
+            Nx=4, Ny=1, Nz=1, tile_shape=(4, 1, 1), dt=0.01, x_wind=1.0, y_wind=1.0, z_wind=1.0,
+            relativistic=True, particle_batch_size=3,
+        )
+        positions = np.asarray([-0.4, -0.1, 0.15, 0.4])
+        species = [
+            particle_species("negative", -1.0, 1.0, weight=0.75, x1=positions,
+                             u1=np.asarray([0.1, 0.2, 0.3, 0.4]), u2=np.asarray([0.2, -0.1, 0.05, 0.1]),
+                             active_mask=np.asarray([True, False, True, False])),
+            particle_species("positive", 2.0, 3.0, weight=0.25, x1=positions[::-1],
+                             u1=np.asarray([-0.2, -0.4, -0.6, -0.8]), u3=np.asarray([0.3, 0.1, -0.2, 0.4]),
+                             active_mask=np.asarray([False, True, False, True])),
+        ]
+        particles, species_config = build_tiled_particles(species, static, dynamic, capacity_factor=1.0)
+        E = tuple(jnp.full_like(c, 0.3 * (axis + 1)) for axis, c in enumerate(empty_tiled_vector(static, dynamic)))
+        B = tuple(jnp.full_like(c, (0.5, -0.2, 0.7)[axis]) for axis, c in enumerate(empty_tiled_vector(static, dynamic)))
+        J0, rho0 = empty_tiled_vector(static, dynamic), empty_tiled_scalar(static, dynamic)
+        weights = jax.random.normal(jax.random.PRNGKey(0), (4,) + rho0.shape)
+
+        def site_scalars(a):
+            moved = particles._replace(x=particles.x.at[..., 0].add(0.003 * a), u=a * particles.u)
+            charge = species_config._replace(charge=a * species_config.charge)
+            pushed = particle_push(moved, species_config, E, B, static, dynamic)
+            rho = compute_rho(moved, charge, rho0, static, dynamic)
+            J = J_from_rhov(moved, charge, J0, static, dynamic)
+            return jnp.stack((jnp.sum(pushed.u ** 2), jnp.sum(weights[0] * rho),
+                              sum(jnp.sum(w * c) for w, c in zip(weights[1:], J))))
+
+        h = 1.0e-5
+        f = jax.jit(site_scalars)
+        fd = (f(1.0 + h) - f(1.0 - h)) / (2 * h)
+        grad = jax.jit(jax.jacrev(site_scalars))(1.0)
+        np.testing.assert_allclose(grad, fd, rtol=1.0e-8)
+
 
 if __name__ == "__main__":
     unittest.main()

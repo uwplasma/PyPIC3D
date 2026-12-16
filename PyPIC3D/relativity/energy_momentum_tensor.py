@@ -23,7 +23,7 @@ from PyPIC3D.boundary_conditions.grid_and_stencil import (
 )
 from PyPIC3D.deposition.shapes import get_first_order_weights, get_second_order_weights
 from PyPIC3D.particles.particle_batching import (
-    number_of_particle_batches,
+    loop_particle_batches,
     particle_batch_indices,
     prepare_particle_batches,
 )
@@ -150,7 +150,6 @@ def compute_particle_energy_momentum(
         x = x_tile.reshape(-1, 3)
         u = u_tile.reshape(-1, 3)
         slots_per_species = active_tile.shape[-1]
-        n_batches = number_of_particle_batches(n_active, batch_size)
 
         def deposit_batch(batch_index, moments):
             indices, valid = particle_batch_indices(
@@ -195,7 +194,7 @@ def compute_particle_energy_momentum(
                         )
             return moments
 
-        return jax.lax.fori_loop(0, n_batches, deposit_batch, moments)
+        return loop_particle_batches(deposit_batch, moments, n_active, batch_size, capacity)
 
     def deposit_owned_tile(x, u, active, grid, metric, weighted_mass, spacing):
         grid = tuple(axis[0, 0, 0] for axis in grid)
