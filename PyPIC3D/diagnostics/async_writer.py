@@ -308,6 +308,7 @@ class AsyncTiledOpenPMDParticleWriter:
         dtype=np.float64,
         queue_size=2,
         raise_writer_errors_on_close=True,
+        particle_dump_stride=1,
     ):
         queue_size = max(1, int(queue_size))
 
@@ -315,6 +316,7 @@ class AsyncTiledOpenPMDParticleWriter:
         self.filename = filename
         self.static_parameters = static_parameters
         self.dynamic_parameters = dynamic_parameters
+        self.particle_dump_stride = particle_dump_stride
         self.file_extension = file_extension
         self.dtype = dtype
         self.raise_writer_errors_on_close = bool(raise_writer_errors_on_close)
@@ -396,6 +398,7 @@ class AsyncTiledOpenPMDParticleWriter:
                             dynamic_parameters=self.dynamic_parameters,
                             file_extension=self.file_extension,
                             dtype=self.dtype,
+                            particle_dump_stride=self.particle_dump_stride,
                         )
 
             except BaseException as exc:
@@ -438,6 +441,7 @@ def create_async_tiled_openpmd_particle_writer(
     filename="particles",
     file_extension=".h5",
     queue_size=2,
+    particle_dump_stride=1,
 ):
     writer = AsyncTiledOpenPMDParticleWriter(
         output_dir=output_dir,
@@ -446,6 +450,7 @@ def create_async_tiled_openpmd_particle_writer(
         dynamic_parameters=dynamic_parameters,
         file_extension=file_extension,
         queue_size=queue_size,
+        particle_dump_stride=particle_dump_stride,
     )
     writer.start()
     return writer

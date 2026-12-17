@@ -98,7 +98,7 @@ class MergeOpenPMDTests(unittest.TestCase):
             openPMD.process_series_filename("ion_initial_particles.h5", 2, 16),
             "ion_initial_particles_p002.h5")
 
-    def _write_per_process(self, folder, snapshot, kind, extension=".h5"):
+    def _write_per_process(self, folder, snapshot, kind, extension=".h5", particle_dump_stride=1):
         """Write one series per process the way a real multiprocess run does."""
         for process in range(2):
             with patch("jax.process_index", return_value=process), \
@@ -114,7 +114,7 @@ class MergeOpenPMDTests(unittest.TestCase):
                         _split_particle_snapshot(snapshot, process),
                         output_dir=str(folder), filename="particles",
                         static_parameters=self.static, dynamic_parameters=self.dynamic,
-                        file_extension=extension)
+                        file_extension=extension, particle_dump_stride=particle_dump_stride)
 
     def test_custom_output_pointer_lives_beside_the_merged_series(self):
         field, reference = field_with_guard_sentinels(self.static, (8, 2, 1))
@@ -260,6 +260,25 @@ class MergeOpenPMDTests(unittest.TestCase):
                 # process held which tile.
                 self.assertTrue(bool(jnp.array_equal(merged[name][record_name], values)),
                                 f"{name}/{record_name} differs after merge")
+
+    def test_merged_particle_stride_restarts_on_each_process(self):
+        particles, species, names = particle_fixture(self.static)
+        snapshot = async_writer.make_tiled_particle_snapshot(
+            particles, step=0, time=0., species_names=names, species_config=species)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            self._write_per_process(folder, snapshot, "particles", particle_dump_stride=2)
+            merge_openpmd.merge_paths([str(folder / "particles_p000.h5")])
+            merged, _ = read_particle_records(folder / "particles.h5")
+        for index, name in enumerate(names):
+            positions = particles.x[:, 0, 0, index, :, 0]
+            active = particles.active[:, 0, 0, index]
+            velocity = particles.u[:, 0, 0, index, :, 0]
+            centered = (positions - velocity * self.dynamic.dt / 2 + 2.) % 4. - 2.
+            expected = jnp.concatenate([centered[tile][active[tile]][::2] for tile in range(2)])
+            actual = merged[name.replace(" ", "_")]["position/x"]
+            self.assertEqual(actual.shape, expected.shape)
+            self.assertTrue(jnp.allclose(actual, expected, atol=1.e-12, rtol=1.e-12))
 
     def test_merged_fields_survive_batched_draining(self):
         field, reference = field_with_guard_sentinels(self.static, (8, 2, 1))
