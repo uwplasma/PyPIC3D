@@ -21,6 +21,12 @@ def electromagnetic_constraints(particles, species, fields, static, dynamic):
     from PyPIC3D.deposition.rho import compute_rho
 
     charge = compute_rho(particles, species, fields[3], static, dynamic)
+    if static.solver == "dynamic_metric" and static.lapse_deleting:
+        from PyPIC3D.relativity.punctures import puncture_charge_density
+
+        punctures = dynamic.bssn_parameters.punctures
+        if punctures is not None:
+            charge = charge + puncture_charge_density(punctures, fields[3], static, dynamic)
     magnetic = fields[7][2] if static.solver == "dynamic_metric" else fields[1]
     return divergence(fields[0], dynamic) - 4 * jnp.pi * charge, divergence(magnetic, dynamic, forward=True)
 
