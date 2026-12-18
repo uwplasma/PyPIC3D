@@ -14,6 +14,31 @@ Run Command
 The output directory is ``simulation_parameters.output_dir`` (the current
 working directory by default). PyPIC3D creates a ``data`` subdirectory there.
 
+Cancellation and restart
+------------------------
+
+During evolution, press Ctrl+C or send ``SIGTERM`` to stop a simulation.
+PyPIC3D finishes the current timestep, waits for pending output and saves
+``checkpoint.pkl`` in the output directory. Wait for the ``Checkpoint saved``
+message. The process exits with status 130 for Ctrl+C or 143 for ``SIGTERM``.
+
+Resume from the same working directory with the original configuration,
+a compatible software environment and enough devices for the saved mesh.
+
+.. code-block:: bash
+
+   PyPIC3D --restart --config path/to/config.toml
+
+The saved step is the next step to process, even between output intervals.
+For example, a checkpoint at step 424 of 10000 leaves 9576 updates.
+PyPIC3D skips initialization and appends to the existing scalar and openPMD
+files at the original cadence. The final timing report adds the runtime of
+each invocation and excludes checkpoint serialization and time between jobs.
+
+Keep the checkpoint and ``data`` directory together. PyPIC3D refuses to
+reuse the checkpoint if the names, sizes or modification times of the text
+diagnostics, ``fields.h5`` or ``particles.h5`` have changed.
+
 Configuration Sections
 ----------------------
 
