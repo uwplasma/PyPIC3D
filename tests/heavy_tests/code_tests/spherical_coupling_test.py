@@ -5,7 +5,7 @@ import tempfile
 import jax
 import jax.numpy as jnp
 
-from tests.light_tests.code_tests.spherical_symmetry_test import spherical_state
+from tests.support.spherical_fixtures import spherical_state
 from tests.kernel_fixtures import empty_tiled_vector
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
 from PyPIC3D.relativity.dynamical_relativity import initialize_dynamical_relativity

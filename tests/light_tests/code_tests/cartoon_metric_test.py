@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from tests.kernel_fixtures import empty_tiled_vector
-from tests.light_tests.code_tests.spherical_symmetry_test import spherical_state
+from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
 from PyPIC3D.pusher.hybrid_boris_geodesic import (
     coordinate_velocity, geodesic_acceleration, hybrid_boris_geodesic_push,
