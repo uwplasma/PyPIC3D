@@ -22,7 +22,7 @@ from PyPIC3D.relativity.core import (
     lower_vector,
 )
 from PyPIC3D.relativity.interpolate_metric import (
-    interpolate_metric,
+    interpolate_metric, spherical_metric_derivatives,
     particle_active_axes,
     safe_inactive_positions,
 )
@@ -143,8 +143,10 @@ def hybrid_boris_geodesic_push(
     are native densities ``sqrt(gamma) V^i`` (including any external field);
     each component is divided by its own grid-node ``sqrt_gamma`` before the
     matched filter and gather, so particles see physical contravariant fields.
-    Filtered lapse, shift and covariant gamma supply one consistent metric
-    interpolant for all forces and coordinate velocities.
+    Filtered lapse, shift and covariant gamma supply the metric values for
+    all forces and coordinate velocities. Cartoon forces use rotational
+    symmetry for the transverse derivatives at the folded position. The
+    midpoint velocity uses the same symmetry, with both outputs kept Cartesian.
 
     This is a staggered leapfrog.  The incoming ``particles.u`` is
     ``u^{n-1/2}``; the velocity operator ``EM(dt/2) . geodesic(dt) . EM(dt/2)``
@@ -164,11 +166,10 @@ def hybrid_boris_geodesic_push(
     dt = dynamic_parameters.dt
     metric_name = static_parameters.metric
     ntx, nty, ntz = particles.active.shape[:3]
-    active_axes = particle_active_axes((ntx, nty, ntz), static_parameters.tile_shape)
-    if static_parameters.solver == "dynamic_metric_spherical_sym":
-        # The singleton physical axes still carry reconstructed Cartesian
-        # support. Midpoint sampling and geodesic gradients need that support.
-        active_axes = (True, True, True)
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    # Forces need the Cartesian support. The rotated midpoint lies on the ray.
+    midpoint_axes = particle_active_axes((ntx, nty, ntz), static_parameters.tile_shape)
+    active_axes = (True, True, True) if spherical else midpoint_axes
     inactive_axis_indices = (g, g, g)
     species_q_over_m = species_config.charge / species_config.mass
 
@@ -187,7 +188,7 @@ def hybrid_boris_geodesic_push(
 
         return interpolate_metric(
             tile.metric, position, tile.center_grid, metric_name,
-            active_axes, inactive_axis_indices, derivatives=derivatives,
+            active_axes if derivatives else midpoint_axes, inactive_axis_indices, derivatives=derivatives,
         )
 
     def gather(field, locations, tile, position):
@@ -211,6 +212,8 @@ def hybrid_boris_geodesic_push(
 
         # Every force in the velocity update is sampled once, at x^n.
         metric_n = sample_metric(tile, x_n)
+        if spherical:
+            metric_n = spherical_metric_derivatives(metric_n, x_n)
         D_con = gather(tile.D, D_FIELD_LOCATIONS, tile, x_n)
         B_con = gather(tile.B, B_FIELD_LOCATIONS, tile, x_n)
         E_cov = lower_vector(D_con, metric_n.gamma)
@@ -234,8 +237,20 @@ def hybrid_boris_geodesic_push(
         # midpoint rule for the position; x^{n+1/2} is also the deposition position
         if advance_positions:
             x_half = jnp.where(moving, x_n + 0.5 * dt * coordinate_velocity(u_new, metric_n), x_n)
-            metric_half = sample_metric(tile, x_half, derivatives=False)
-            x_new = jnp.where(moving, x_n + dt * coordinate_velocity(u_new, metric_half), x_n)
+            # Rotate only for the gather. Deposition needs the Cartesian midpoint.
+            x_ref, u_ref = x_half, u_new
+            if spherical:
+                from PyPIC3D.relativity.spherical_symmetry import transformation_matrix
+                radius = jnp.linalg.norm(x_half)
+                direction = jnp.where(radius == 0., jnp.array([1., 0., 0.], dtype=x_half.dtype), x_half)
+                rotation = transformation_matrix(*direction)
+                x_ref = jnp.array([radius, 0., 0.])
+                u_ref = rotation.T @ u_new
+            metric_half = sample_metric(tile, x_ref, derivatives=False)
+            v_half = coordinate_velocity(u_ref, metric_half)
+            if spherical:
+                v_half = rotation @ v_half
+            x_new = jnp.where(moving, x_n + dt * v_half, x_n)
         else:
             x_half = x_n
             x_new = x_n
