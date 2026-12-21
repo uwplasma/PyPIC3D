@@ -3,10 +3,12 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from PyPIC3D.particles.particle_initialization import load_particles_from_toml
+from PyPIC3D.particles.velocity_distribution import maxwellian
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
 from PyPIC3D.utilities.parameters import GridParameters
 from PyPIC3D.utilities.grids import build_yee_grid
@@ -454,7 +456,7 @@ class TestTiledParticleInitialization(unittest.TestCase):
                     "N_particles": 1,
                     "charge": 1.0,
                     "mass": 1.0,
-                    "temperature": 1.0,
+                    "temperature": 0.01,
                     "initial_x": x_path,
                     "initial_y": y_path,
                     "initial_z": z_path,
@@ -479,6 +481,29 @@ class TestTiledParticleInitialization(unittest.TestCase):
             self.assertTrue(bool(species_config.update_x[0, 2]))
             self.assertEqual(metadata[0]["update_x"], (True, False, True))
             self.assertNotIn("update_u", metadata[0])
+
+    def _thermal_species(self, n_particles, temperature):
+        parameter_set = {"Nx": 2, "Ny": 1, "Nz": 1, "dx": 1.0, "dy": 1.0, "dz": 1.0, "dt": 0.1,
+                         "x_wind": 2.0, "y_wind": 1.0, "z_wind": 1.0, "tile_shape": (2, 1, 1)}
+        simulation_parameters = {"ds_per_debye": None, "shape_factor": 1,
+                                 "particle_tile_nx": 2, "particle_tile_ny": 1, "particle_tile_nz": 1}
+        config = {"particle1": {"name": "electrons", "N_particles": n_particles, "charge": -1.0,
+                                "mass": 1.0, "temperature": temperature}}
+        static_parameters, dynamic_parameters = self._particle_parameters(
+            simulation_parameters, parameter_set, {"kb": 1.0, "eps": 1.0})
+        return config, static_parameters, dynamic_parameters
+
+    def test_thermal_draws_at_or_above_light_speed_raise(self):
+        config, static_parameters, dynamic_parameters = self._thermal_species(300000, 0.05)
+        with self.assertRaisesRegex(ValueError, "electrons.*speed >= c"):
+            load_particles_from_toml(config, static_parameters, dynamic_parameters)
+
+    def test_thermal_draws_below_light_speed_are_unchanged(self):
+        config, static_parameters, dynamic_parameters = self._thermal_species(20000, 0.01)
+        particles, _, _, _ = load_particles_from_toml(config, static_parameters, dynamic_parameters)
+        _, velocity_key = jax.random.split(jax.random.key(0))
+        expected = jnp.stack(maxwellian(20000, 1.0, 0.01, 0.01, 0.01, 1.0, velocity_key), axis=-1)
+        self.assertTrue(np.array_equal(np.asarray(particles.u[0, 0, 0, 0, :20000]), np.asarray(expected)))
 
 
 if __name__ == "__main__":
