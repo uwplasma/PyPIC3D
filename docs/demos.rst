@@ -23,8 +23,8 @@ Runnable examples live under ``demos/``, grouped into five families by solver:
      - ``static_metric``
      - Blandford-Znajek monopole, Kerr orbits, Wald/Meissner
    * - ``demos/dynamical_relativity/``
-     - ``dynamic_metric``
-     - OS collapse, charged stellar collapse, relativistic two-stream
+     - ``dynamic_metric``, ``dynamic_metric_spherical_sym``
+     - OS collapse, charged stellar collapse, spherical Cartoon collapse, relativistic two-stream
 
 
 Standard Yee
@@ -243,14 +243,13 @@ carries its own ``[physics]`` and ``[grid]`` tables rather than the usual
 Dynamical Relativity
 --------------------
 
-These use ``solver = "dynamic_metric"`` and require ``JAX_BSSN``:
+Both the Cartesian and spherical Cartoon solvers require ``JAX_BSSN``.
 
 .. code-block:: bash
 
    pip install -e '.[relativity]'
 
-Each demo builds its geometry first with ``initial_metric.py``, then its
-particles with ``initial_data.py``, then runs. See
+Run the initialization scripts listed for each demo before starting PyPIC3D. See
 :doc:`dynamical_relativity` for the ``[metric]`` table these configurations
 use.
 
@@ -290,6 +289,40 @@ iteration and a Robin outer condition, rather than starting flat.
    python initial_data.py
    PyPIC3D --config charged_star.toml
    python plot_analytical_comparison.py
+
+
+Spherically Symmetric Charged Collapse
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The spherical Cartoon solver evolves 108,000 charged dust shells on 4,000
+radial cells to ``t/M = 80``. Initially the ADM mass is one, ``Q/M = 0.2``
+and the surface areal radius is ``10 M``. The Newton–GMRES initial solve
+matches two exterior conformal-factor values to Reissner–Nordström data.
+The reported interior Hamiltonian norm excludes the last row, which is
+replaced by the matching condition and reported separately. The evolution
+uses a Sommerfeld outer boundary.
+
+.. code-block:: bash
+
+   cd demos/dynamical_relativity/spherically_symmetric_charge_collapse
+   python initial_data.py
+   PyPIC3D --config charged_star.toml
+   python plot_analytical_comparison.py
+
+With ``cartoon_esirkepov`` and puncture transfer enabled, the last
+trajectory deposits charge at the origin. With transfer disabled, particles
+deleted by the lapse cutoff contribute their signed charge to
+``lapse_deleted_charge.txt``. This cumulative loss enters the global budget
+alongside active, puncture and escaped charge. It does not correct the
+fields or the raw continuity residual. The initial particle dump precedes
+the startup transfer. The step-zero diagnostics include it.
+
+The shell defect integrates charge over each spherical volume and current
+over its faces. Native Yee continuity measures a density rate. The driver
+checks both PIC half-steps and records the larger absolute defect for each
+measure. The comparison requires a resolved final apparent horizon and
+reports the exterior metric error for ``R >= 3 M`` alongside late-time drift.
+The Reissner–Nordström comparison assumes a stationary exterior.
 
 
 Fully Relativistic Two-Stream
