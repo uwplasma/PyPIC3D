@@ -134,11 +134,15 @@ def step_diagnostics(old, new, current, species, static, dynamic):
     g = static.guard_cells
     lower, upper = grid_domain_bounds(dynamic)[0]
     spherical = static.solver == "dynamic_metric_spherical_sym"
+    active = new.active
     if spherical:
+        from PyPIC3D.relativity.spherical_symmetry import finite_shells
         lower, upper = 0., static.tile_shape[0]*dynamic.dx
+        # A nonfinite orbit is reported by invalid_push, never as an escape.
+        active = active & finite_shells(new)
     absorbing = static.particle_boundary_conditions[0] == BC_ABSORBING
-    low = new.active & (new.x[..., 0] < lower) & absorbing
-    high = new.active & (new.x[..., 0] > upper) & absorbing
+    low = active & (new.x[..., 0] < lower) & absorbing
+    high = active & (new.x[..., 0] > upper) & absorbing
     counts = jnp.stack([jnp.sum(a, axis=(0, 1, 2, 4)) for a in (low, high)])
     charges = counts*(species.charge*species.weight)[None, :]
     lost = new._replace(active=low | high)

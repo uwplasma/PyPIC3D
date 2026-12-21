@@ -15,6 +15,7 @@ from PyPIC3D.relativity.spherical_symmetry import (
 
 class SphericalParticleBoundaryTests(unittest.TestCase):
     def test_failed_orbits_stay_active_and_padding_is_ignored(self):
+        from PyPIC3D.diagnostics.static_metric import step_diagnostics
         from PyPIC3D.relativity.spherical_symmetry import shell_trajectory_current
         from tests.kernel_fixtures import empty_tiled_vector
 
@@ -29,6 +30,12 @@ class SphericalParticleBoundaryTests(unittest.TestCase):
         old = TiledParticles(x, jnp.zeros_like(x), active)
         pushed = old._replace(x=x.at[..., 0].set(jnp.array([jnp.nan, jnp.inf, .35, jnp.nan])),
                               u=old.u.at[..., 2, 0].set(jnp.inf))
+
+        budget = step_diagnostics(old, pushed, zero, species, static, dynamic)
+        assert budget.invalid_push
+        assert jnp.all(budget.absorbed_count == 0)
+        assert jnp.all(budget.absorbed_charge == 0.)
+        assert jnp.all(budget.removed_grid_charge == 0.)
 
         def losses(p):
             bounded = particle_boundary(p, static, dynamic)
