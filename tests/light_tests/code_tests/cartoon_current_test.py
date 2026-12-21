@@ -50,6 +50,19 @@ class CartoonCurrentTests(unittest.TestCase):
                 defect = shell_continuity_error(old, new, J, integer, static, dynamic, dynamic)
                 assert defect < 5.e-15
 
+    def test_stationary_puncture_is_not_a_lost_particle(self):
+        from PyPIC3D.diagnostics.static_metric import step_diagnostics
+
+        static, dynamic = spherical_state()
+        static = static._replace(current_deposition="cartoon_esirkepov", lapse_deleting=True,
+                                 puncture_charge_transfer=True)
+        dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(puncture_charge=.25))
+        x = jnp.array([.5, 0., 0.]).reshape(1,1,1,1,1,3)
+        p = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
+        budget = step_diagnostics(p, p, empty_tiled_vector(static, dynamic), species, static, dynamic)
+        assert jnp.all(budget.removed_grid_charge == 0.)
+
     def test_reflected_shell_transfer(self):
         for shape, sign in product((1, 2), (-1., 1.)):
             with self.subTest(shape=shape, sign=sign):

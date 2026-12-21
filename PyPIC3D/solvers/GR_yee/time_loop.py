@@ -85,7 +85,7 @@ def time_loop_static_metric(
 
     shell_method = static_parameters.current_deposition == "cartoon_esirkepov"
     charge_start = particles if shell_start is None else shell_start
-    captured_charge, escaped_charge = 0., 0.
+    captured_charge, escaped_charge, deleted_charge = 0., 0., 0.
     particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
     # Remove particles already below the lapse threshold before gathering
     # forces, while retaining the current from the previous physical step.
@@ -189,7 +189,8 @@ def time_loop_static_metric(
     elif particles.active.size:
         if static_parameters.solver == "dynamic_metric_spherical_sym":
             from PyPIC3D.relativity.spherical_symmetry import particle_boundary
-            particles = particle_boundary(particles, static_parameters, dynamic_parameters)
+            bounded = particle_boundary(particles, static_parameters, dynamic_parameters)
+            particles = bounded
         else:
             particles, fullstep_overflow = refresh_tiled_particle_tiles(
                 particles,
@@ -199,6 +200,16 @@ def time_loop_static_metric(
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
         # The completed trajectory has deposited its current. Test the final
         # position in its owning tile before the next particle push.
+    if shell_start is not None and particles.active.size:
+        from PyPIC3D.relativity.spherical_symmetry import shell_charge
+        if not shell_method:
+            escaped_charge = shell_charge(particles_n.active & ~bounded.active, species_config)
+        if static_parameters.lapse_deleting and not static_parameters.puncture_charge_transfer:
+            # Count a mask committed at the geometry switch or before gathering,
+            # then the endpoint lapse mask after physical outer escape.
+            removed = (shell_start.active & ~particles_n.active) | (bounded.active & ~particles.active)
+            deleted_charge = shell_charge(removed, species_config)
+
     overflow = overflow_previous | centered_overflow | fullstep_overflow
     # apply boundaries and restore full-step tile ownership for the next push while preserving all overflow events
 
@@ -247,5 +258,5 @@ def time_loop_static_metric(
     if return_displacement:
         result += (max_cell_displacement,)
     if shell_start is not None:
-        result += ((captured_charge, escaped_charge),)
+        result += ((captured_charge, escaped_charge, deleted_charge),)
     return result + (injection_key, injection_counts) if pair_injector is not None else result

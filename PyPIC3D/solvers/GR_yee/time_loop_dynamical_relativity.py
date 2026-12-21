@@ -118,20 +118,22 @@ def time_loop_dynamical_relativity(
         shell_method = static_parameters.current_deposition == "cartoon_esirkepov"
         result = time_loop_static_metric(
             particles, species_config, pic_fields, static_parameters, pic,
-            shell_start=before_particles if shell_method else None,
+            shell_start=before_particles if spherical else None,
             absorber=absorber, return_displacement=return_diagnostics)
         after, advanced = result[:2]
-        if shell_method:
-            captured, escaped = result[-1]
+        if spherical:
+            captured, escaped, deleted = result[-1]
             b = dynamic.bssn_parameters
             dynamic = dynamic._replace(bssn_parameters=b._replace(
-                puncture_charge=b.puncture_charge+captured, escaped_charge=b.escaped_charge+escaped))
+                puncture_charge=b.puncture_charge + captured, escaped_charge=b.escaped_charge + escaped,
+                lapse_deleted_charge=b.lapse_deleted_charge + deleted))
         common_B = synchronized_magnetic_field(fields, advanced, static_parameters, pic)
         history = (*advanced[7], common_B, h, absorber)
         advanced = advanced[:7] + (history, advanced[8])
         if return_diagnostics:
             from PyPIC3D.diagnostics.static_metric import continuity_residual
-            old = before_particles if static_parameters.puncture_charge_transfer else particles
+            # Include a lapse loss at the geometry switch in the raw residual.
+            old = before_particles if spherical else particles
             residual = continuity_residual(old, after, advanced[2], species_config, static_parameters, pic,
                                            after_dynamic=dynamic)
             g = static_parameters.guard_cells

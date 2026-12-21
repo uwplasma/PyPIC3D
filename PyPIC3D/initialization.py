@@ -719,7 +719,14 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     particles = shard_tiled_particles(particles, static_parameters)
     if static_parameters.lapse_deleting and not static_parameters.puncture_charge_transfer:
         # Initial output and leapfrog histories must use the surviving ensemble.
+        active = particles.active
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
+        if static_parameters.solver == "dynamic_metric_spherical_sym":
+            from PyPIC3D.relativity.spherical_symmetry import shell_charge
+            deleted = shell_charge(active & ~particles.active, species_config)
+            bssn = dynamic_parameters.bssn_parameters
+            dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(
+                lapse_deleted_charge=bssn.lapse_deleted_charge + deleted))
     plotting_parameters = {
         **plotting_parameters,
         "particle_species_names": particle_species_names,

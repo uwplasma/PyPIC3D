@@ -148,7 +148,9 @@ def step_diagnostics(old, new, current, species, static, dynamic):
     counts = jnp.stack([jnp.sum(a, axis=(0, 1, 2, 4)) for a in (low, high)])
     charges = counts*(species.charge*species.weight)[None, :]
     lost = new._replace(active=low | high)
-    rho = compute_rho(lost, species, jnp.zeros_like(current[0]), static, dynamic)
+    # Only the escaping cloud contributes here, never the stationary puncture.
+    cloud = static._replace(puncture_charge_transfer=False) if spherical else static
+    rho = compute_rho(lost, species, jnp.zeros_like(current[0]), cloud, dynamic)
     weights = node_weights(static, rho)
     removed = rho*weights*dynamic.dx*dynamic.dy*dynamic.dz
     flux = current[0]*dynamic.dy*dynamic.dz

@@ -189,6 +189,12 @@ def sample_particles(particles, metric, static, dynamic):
     return x, u, sampled
 
 
+def shell_charge(mask, species):
+    """Signed charge of whole shells, including any overlap with the outer face."""
+    counts = jnp.sum(mask, axis=(0, 1, 2, 4))
+    return jnp.sum(counts * species.charge * species.weight)
+
+
 def charge_density(particles, species, template, static, dynamic):
     q = jnp.broadcast_to((species.charge * species.weight)[:, None], particles.active.shape[-2:]).reshape(-1)
     q = jnp.where(particles.active.reshape(-1), q, 0.)

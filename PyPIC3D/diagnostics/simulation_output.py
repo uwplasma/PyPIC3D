@@ -75,16 +75,14 @@ def write_scalar_diagnostics(particles, species, fields, static, dynamic, step, 
             for name, residual in (("gauss", gauss), ("divB", divB)):
                 value = jnp.max(jnp.abs(residual[..., g:-g, g:-g, g:-g]))
                 write_data(f"{output_dir}/data/{name}_max.txt", dynamic.bssn_parameters.time, value)
-            if static.current_deposition == "cartoon_esirkepov":
-                # Live charge includes the full shell, even if its shape overlaps
-                # the outer face. Only actual escapes enter the escape counter.
-                bssn = dynamic.bssn_parameters
-                counts = jnp.sum(particles.active, axis=(0, 1, 2, 4))
-                live_charge = jnp.sum(counts * species.charge * species.weight)
-                for name, value in (("active_count", jnp.sum(counts)), ("active_charge", live_charge),
-                                    ("puncture_charge", bssn.puncture_charge),
-                                    ("escaped_charge", bssn.escaped_charge)):
-                    write_data(f"{output_dir}/data/{name}.txt", bssn.time, value)
+            from PyPIC3D.relativity.spherical_symmetry import shell_charge
+            bssn = dynamic.bssn_parameters
+            for name, value in (("active_count", jnp.sum(particles.active)),
+                                ("active_charge", shell_charge(particles.active, species)),
+                                ("puncture_charge", bssn.puncture_charge),
+                                ("escaped_charge", bssn.escaped_charge),
+                                ("lapse_deleted_charge", bssn.lapse_deleted_charge)):
+                write_data(f"{output_dir}/data/{name}.txt", bssn.time, value)
         if static.gr_work_energy_theorem and 0 < step < static.Nt:
             write_work_energy_tracker(dynamic.work_energy_tracker, output_dir)
     elif static.solver != "static_metric":

@@ -109,6 +109,7 @@ class SphericalCouplingTests(unittest.TestCase):
             p, species, f, static, d, prescribed_gauge=gauge, return_diagnostics=True))
         particles, fields, dynamic, diag = step(particles, fields, dynamic)
         assert not jnp.any(particles.active)
+        assert dynamic.bssn_parameters.lapse_deleted_charge == 0.
         assert dynamic.bssn_parameters.puncture_charge == 2*q
         assert dynamic.bssn_parameters.escaped_charge == 0.
         # The second charge was stationary at r=1.55. Its transfer alone crosses r=1.
@@ -122,6 +123,41 @@ class SphericalCouplingTests(unittest.TestCase):
         assert jnp.all(fields[2][0] == 0.)
         assert jnp.isclose(fields[0][0][face], q, rtol=1.e-12, atol=0.)
         assert max(diag["continuity"]) == 0.
+
+    def test_lapse_sink_records_both_metric_switches(self):
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+
+        static, dynamic = spherical_state()
+        static = static._replace(lapse_deleting=True, current_deposition="cartoon_esirkepov",
+                                 metric_backreaction=False)
+        r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
+        first = compact_field(.06 + .2*r**2)
+        second = compact_field(jnp.full_like(r, .05))
+        dt = dynamic.dt
+
+        def gauge(state, time):
+            lapse = jnp.where(time < .5*dt, first, second)
+            return lapse, state.shift, jnp.zeros_like(lapse), jnp.zeros_like(state.shift)
+
+        x = jnp.array([[.35, 0., 0.], [1.55, 0., 0.]]).reshape(1,1,1,1,2,3)
+        particles = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.array([-1.]), jnp.ones(1), jnp.array([.25]), jnp.zeros((1,3), bool))
+        zero = empty_tiled_vector(static, dynamic)
+        fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
+        particles, fields, dynamic = initialize_dynamical_relativity(particles, species, fields, static, dynamic)
+        step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(
+            p, species, f, static, d, prescribed_gauge=gauge, return_diagnostics=True))
+
+        particles, fields, dynamic, diag = step(particles, fields, dynamic)
+        assert not jnp.any(particles.active)
+        assert min(diag["continuity"]) > 0., diag
+        assert min(diag["shell_charge_error"]) > 0., diag
+        assert dynamic.bssn_parameters.lapse_deleted_charge == -.5
+        assert dynamic.bssn_parameters.puncture_charge == dynamic.bssn_parameters.escaped_charge == 0.
+        assert jnp.all(fields[2][0] == 0.)
+        _, _, dynamic, diag = step(particles, fields, dynamic)
+        assert dynamic.bssn_parameters.lapse_deleted_charge == -.5
+        assert max(diag["shell_charge_error"]) == 0.
 
     def test_shell_current_history_under_uniform_lapse_change(self):
         from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric, rephase_pic_state
@@ -207,6 +243,21 @@ class SphericalCouplingTests(unittest.TestCase):
             assert dynamic.bssn_parameters.state.lapse.shape == (28, 1, 1)
             assert bool(jnp.isclose(dynamic.grids.center[0][1], .05, atol=1.e-14))
 
+    def test_direct_startup_counts_early_lapse_deletion_once(self):
+        from PyPIC3D.initialization import initialize_simulation
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = {"simulation_parameters": dict(
+                solver="dynamic_metric_spherical_sym", output_dir=directory,
+                Nx=24, x_wind=2.4, Nt=1, dt=.01, particle_x_bc="absorbing",
+                lapse_deleting=True, lapse_threshold=1.1),
+                "particle1": dict(name="dust", N_particles=4, charge=.5, mass=1.,
+                                  weight=.25, x_bc="absorbing", temperature=0.)}
+            _, particles, _, _, dynamic, *_ = initialize_simulation(config)
+            assert not jnp.any(particles.active)
+            assert dynamic.bssn_parameters.lapse_deleted_charge == .5
+            assert dynamic.bssn_parameters.escaped_charge == 0.
+
     def test_driver_writes_cartoon_residuals_and_keeps_solver_metadata(self):
         from pathlib import Path
         from contextlib import redirect_stdout, redirect_stderr
@@ -219,7 +270,7 @@ class SphericalCouplingTests(unittest.TestCase):
                 Nx=24, x_wind=2.4, Nt=1, dt=.01)})
             static = result[0]
             assert static_parameters_for_output(static)["solver"] == "dynamic_metric_spherical_sym"
-            for name in ("continuity_max", "max_cell_displacement", "gauss_max", "divB_max"):
+            for name in ("continuity_max", "max_cell_displacement", "gauss_max", "divB_max", "lapse_deleted_charge"):
                 lines = (Path(folder)/"data"/(name+".txt")).read_text().splitlines()
                 assert len(lines) >= 1
                 for line in lines:

@@ -235,7 +235,7 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
     metric = build_bssn_metric(state, static_parameters, dynamic_parameters)
     initial_particles = particles
     if static_parameters.solver == "dynamic_metric_spherical_sym":
-        from PyPIC3D.relativity.spherical_symmetry import particle_boundary
+        from PyPIC3D.relativity.spherical_symmetry import particle_boundary, shell_charge
         particles = particle_boundary(particles, static_parameters, dynamic_parameters)
     bounded = particles
     particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
@@ -260,9 +260,17 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
         capture_J, captured, escaped = shell_trajectory_current(
             initial_particles, initial_particles, bounded, particles, species, zero, static_parameters, native_parameters)
         D = tuple(value - 4*jnp.pi*h*j for value, j in zip(D, capture_J))
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        if static_parameters.current_deposition != "cartoon_esirkepov":
+            captured = 0.
+            escaped = shell_charge(initial_particles.active & ~bounded.active, species)
+        # The early initialization mask, if used, was already counted.
+        deleted = 0. if static_parameters.puncture_charge_transfer else shell_charge(
+            bounded.active & ~particles.active, species)
         bssn = dynamic_parameters.bssn_parameters
         dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(
-            puncture_charge=bssn.puncture_charge+captured, escaped_charge=bssn.escaped_charge+escaped))
+            puncture_charge=bssn.puncture_charge + captured, escaped_charge=bssn.escaped_charge + escaped,
+            lapse_deleted_charge=bssn.lapse_deleted_charge + deleted))
     if particles.active.size:
         current = history_deposition(particles, species, zero, metric,
                                       static_parameters, native_parameters)

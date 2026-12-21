@@ -25,6 +25,7 @@ class BSSNParameters(NamedTuple):
     time: object
     puncture_charge: object = 0.0
     escaped_charge: object = 0.0
+    lapse_deleted_charge: object = 0.0
 
 
 BSSN_FACE_NAMES = ("xl_bc", "xr_bc", "yl_bc", "yr_bc", "zl_bc", "zr_bc")
