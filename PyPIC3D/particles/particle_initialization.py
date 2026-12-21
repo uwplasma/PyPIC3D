@@ -327,13 +327,17 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
         vz = load_initial_velocities("initial_vz", config, toml_key, vz, N_particles)
         # overwrite the initial positions and velocities of the particles if specified in the configuration, otherwise use the previously generated values
 
-        # speeds at or above c give NaN in gamma; a species read entirely from files is not checked
+        # the flat pushers need speeds below c for gamma, except non-relativistic Boris;
+        # the GR solvers read initial_v* as covariant momenta u_i, which have no such bound
+        needs_gamma = static_parameters.solver not in ("static_metric", "dynamic_metric") and (
+            static_parameters.relativistic or static_parameters.particle_pusher != "boris")
+        # a species read entirely from files is not checked
         drawn = any(not isinstance(config[toml_key].get(f"initial_v{a}"), str) for a in "xyz")
-        too_fast = int(jnp.sum(vx**2 + vy**2 + vz**2 >= dynamic_parameters.C**2)) if drawn else 0
+        too_fast = int(jnp.sum(~(vx**2 + vy**2 + vz**2 < dynamic_parameters.C**2))) if needs_gamma and drawn else 0
         if too_fast:
             raise ValueError(
                 f"Species {particle_name}: {too_fast} of {N_particles} initial velocities "
-                f"have speed >= c (thermal speed {float(vth):.3g}); lower the temperature, vth or drift."
+                f"are not below c (thermal speed {float(vth):.3g}); lower the temperature, vth or drift."
             )
 
         if "temperature" not in config[toml_key]:
