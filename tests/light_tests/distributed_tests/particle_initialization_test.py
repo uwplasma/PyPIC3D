@@ -498,6 +498,12 @@ class TestTiledParticleInitialization(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "electrons.*speed >= c"):
             load_particles_from_toml(config, static_parameters, dynamic_parameters)
 
+    def test_drift_that_reaches_light_speed_raises(self):
+        config, static_parameters, dynamic_parameters = self._thermal_species(1000, 1e-6)
+        config["particle1"]["initial_vx"] = 1.5
+        with self.assertRaisesRegex(ValueError, "electrons.*speed >= c"):
+            load_particles_from_toml(config, static_parameters, dynamic_parameters)
+
     def test_thermal_draws_below_light_speed_are_unchanged(self):
         config, static_parameters, dynamic_parameters = self._thermal_species(20000, 0.01)
         particles, _, _, _ = load_particles_from_toml(config, static_parameters, dynamic_parameters)
