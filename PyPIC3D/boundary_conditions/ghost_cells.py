@@ -205,12 +205,13 @@ def _reduced_axis(tile, axis, g, boundary_condition, fold):
         tile = tile.at[lower_ghost].set(0.0)
         return tile.at[upper_ghost].set(0.0)
 
+    # Select instead of writing the ghost slabs in place: on CUDA the in-place
+    # form gave different ghost values from run to run (issue #109).
+    index = jnp.arange(tile.shape[axis]).reshape([-1 if a == axis else 1 for a in range(tile.ndim)])
+    ghost = (index < g) | (index > g)
     if boundary_condition in (BC_PERIODIC, BC_CONSTANT):
-        values = tile[interior]
-        tile = tile.at[lower_ghost].set(jnp.broadcast_to(values, tile[lower_ghost].shape))
-        return tile.at[upper_ghost].set(jnp.broadcast_to(values, tile[upper_ghost].shape))
-    tile = tile.at[lower_ghost].set(0.0)
-    return tile.at[upper_ghost].set(0.0)
+        return jnp.where(ghost, tile[interior], tile)
+    return jnp.where(ghost, 0.0, tile)
 
 
 def _conducting_axis(tile, axis, g, axis_name, axis_size, positive, negative,

@@ -1,5 +1,6 @@
 from PyPIC3D.particles.particle_batching import (
-    number_of_particle_batches,
+    TILE_AXES,
+    loop_particle_batches,
     particle_batch_indices,
     prepare_particle_batches,
 )
@@ -95,7 +96,6 @@ def J_from_rhov(
         slots_per_species = active_tile.shape[-1]
         x_flat = x_tile.reshape(-1, 3)
         u_flat = u_tile.reshape(-1, 3)
-        n_batches = number_of_particle_batches(n_active, batch_size)
 
         center_x = tiled_center_grid[0][tx, ty, tz]
         center_y = tiled_center_grid[1][tx, ty, tz]
@@ -105,8 +105,8 @@ def J_from_rhov(
         vertex_z = tiled_vertex_grid[2][tx, ty, tz]
         # get the collocated and staggered grid points for the current tile
 
-        def deposit_batch(batch_state):
-            batch_index, tile_Jx, tile_Jy, tile_Jz = batch_state
+        def deposit_batch(batch_index, tile_J):
+            tile_Jx, tile_Jy, tile_Jz = tile_J
             particle_indices, valid = particle_batch_indices(
                 active_indices,
                 n_active,
@@ -244,19 +244,10 @@ def J_from_rhov(
                             mode="drop",
                         )
 
-            return batch_index + 1, tile_Jx, tile_Jy, tile_Jz
+            return tile_Jx, tile_Jy, tile_Jz
 
-        def batches_remaining(batch_state):
-            batch_index, _, _, _ = batch_state
-            return batch_index < n_batches
-
-        _, tile_Jx, tile_Jy, tile_Jz = jax.lax.while_loop(
-            batches_remaining,
-            deposit_batch,
-            (jnp.asarray(0), Jx_template, Jy_template, Jz_template),
-        )
-
-        return tile_Jx, tile_Jy, tile_Jz
+        return loop_particle_batches(deposit_batch, (Jx_template, Jy_template, Jz_template),
+                                     n_active, batch_size, particle_capacity, TILE_AXES)
 
     tx, ty, tz = jnp.meshgrid(
         jnp.arange(ntx),
@@ -267,9 +258,9 @@ def J_from_rhov(
     # build the tile index arrays for each dimension
 
     deposit_tiles = deposit_one_tile
-    deposit_tiles = jax.vmap(deposit_tiles, in_axes=(0, 0, 0, 0, 0, 0), out_axes=0)
-    deposit_tiles = jax.vmap(deposit_tiles, in_axes=(0, 0, 0, 0, 0, 0), out_axes=0)
-    deposit_tiles = jax.vmap(deposit_tiles, in_axes=(0, 0, 0, 0, 0, 0), out_axes=0)
+    deposit_tiles = jax.vmap(deposit_tiles, in_axes=(0, 0, 0, 0, 0, 0), axis_name=TILE_AXES[2])
+    deposit_tiles = jax.vmap(deposit_tiles, in_axes=(0, 0, 0, 0, 0, 0), axis_name=TILE_AXES[1])
+    deposit_tiles = jax.vmap(deposit_tiles, in_axes=(0, 0, 0, 0, 0, 0), axis_name=TILE_AXES[0])
     # vectorize the deposit_one_tile function over the tile indices using jax.vmap
 
     Jx, Jy, Jz = deposit_tiles(

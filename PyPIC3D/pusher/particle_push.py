@@ -2,7 +2,8 @@ import jax
 import jax.numpy as jnp
 
 from PyPIC3D.particles.particle_batching import (
-    number_of_particle_batches,
+    TILE_AXES,
+    loop_particle_batches,
     particle_batch_indices,
     prepare_particle_batches,
 )
@@ -113,10 +114,7 @@ def particle_push(particles, species_config, E_tiles, B_tiles, static_parameters
         By_grid = location_grid(center_grid, vertex_grid, By_location)
         Bz_grid = location_grid(center_grid, vertex_grid, Bz_location)
 
-        n_batches = number_of_particle_batches(n_active, batch_size)
-
-        def push_batch(batch_state):
-            batch_index, current_u = batch_state
+        def push_batch(batch_index, current_u):
             particle_indices, valid = particle_batch_indices(
                 active_indices,
                 n_active,
@@ -194,19 +192,9 @@ def particle_push(particles, species_config, E_tiles, B_tiles, static_parameters
             new_u_batch = jnp.stack((new_vx, new_vy, new_vz), axis=-1)
             apply_update = valid[:, jnp.newaxis] & update_x_batch
             delta_u = jnp.where(apply_update, new_u_batch - old_u_batch, 0.0)
-            current_u = current_u.at[particle_indices].add(delta_u)
+            return current_u.at[particle_indices].add(delta_u)
 
-            return batch_index + 1, current_u
-
-        def batches_remaining(batch_state):
-            batch_index, _ = batch_state
-            return batch_index < n_batches
-
-        _, new_u = jax.lax.while_loop(
-            batches_remaining,
-            push_batch,
-            (jnp.asarray(0), u_flat),
-        )
+        new_u = loop_particle_batches(push_batch, u_flat, n_active, batch_size, particle_capacity, TILE_AXES)
 
         return new_u.reshape(u_tile.shape)
 
@@ -215,9 +203,9 @@ def particle_push(particles, species_config, E_tiles, B_tiles, static_parameters
     ty = jnp.arange(nty)
     tz = jnp.arange(ntz)
 
-    push_tiles = jax.vmap(push_tiles, in_axes=(None, None, 0, 0, 0, 0, None, None, None, 0, 0, 0, 0, 0, 0), out_axes=0)
-    push_tiles = jax.vmap(push_tiles, in_axes=(None, 0, None, 0, 0, 0, None, None, None, 0, 0, 0, 0, 0, 0), out_axes=0)
-    push_tiles = jax.vmap(push_tiles, in_axes=(0, None, None, 0, 0, 0, None, None, None, 0, 0, 0, 0, 0, 0), out_axes=0)
+    push_tiles = jax.vmap(push_tiles, in_axes=(None, None, 0, 0, 0, 0, None, None, None, 0, 0, 0, 0, 0, 0), axis_name=TILE_AXES[2])
+    push_tiles = jax.vmap(push_tiles, in_axes=(None, 0, None, 0, 0, 0, None, None, None, 0, 0, 0, 0, 0, 0), axis_name=TILE_AXES[1])
+    push_tiles = jax.vmap(push_tiles, in_axes=(0, None, None, 0, 0, 0, None, None, None, 0, 0, 0, 0, 0, 0), axis_name=TILE_AXES[0])
 
     new_u = push_tiles(
         tx, ty, tz,

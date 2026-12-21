@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "PyPIC3D"
-version = "0.1.3"
+version = "2.0.0"
 description = "A 3D Particle-In-Cell simulation package"
 authors = [
     { name = "Christopher Woolford", email = "clwoolford@wisc.edu" }
@@ -23,7 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 relativity = [
-    "JAX_BSSN @ git+https://github.com/uwplasma/JAX_BSSN.git",
+    "JAX_BSSN>=0.0.1",
 ]
 test = [
     "coverage",

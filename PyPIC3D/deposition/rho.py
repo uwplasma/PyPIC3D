@@ -14,7 +14,8 @@ from PyPIC3D.boundary_conditions.ghost_cells import (
 )
 from PyPIC3D.deposition.shapes import get_first_order_weights, get_second_order_weights
 from PyPIC3D.particles.particle_batching import (
-    number_of_particle_batches,
+    TILE_AXES,
+    loop_particle_batches,
     particle_batch_indices,
     prepare_particle_batches,
 )
@@ -75,15 +76,13 @@ def compute_rho(
 
         x_flat = x_tile.reshape(-1, 3)
         slots_per_species = active_tile.shape[-1]
-        n_batches = number_of_particle_batches(n_active, batch_size)
 
         x_grid = tiled_grid[0][tx, ty, tz]
         y_grid = tiled_grid[1][tx, ty, tz]
         z_grid = tiled_grid[2][tx, ty, tz]
         # get the grid points for the current tile in each dimension
 
-        def deposit_batch(batch_state):
-            batch_index, rho_tile = batch_state
+        def deposit_batch(batch_index, rho_tile):
             particle_indices, valid = particle_batch_indices(
                 active_indices,
                 n_active,
@@ -163,19 +162,9 @@ def compute_rho(
                         )
             # deposit the charge density for each stencil point in the tile
 
-            return batch_index + 1, rho_tile
+            return rho_tile
 
-        def batches_remaining(batch_state):
-            batch_index, _ = batch_state
-            return batch_index < n_batches
-
-        _, rho_tile = jax.lax.while_loop(
-            batches_remaining,
-            deposit_batch,
-            (jnp.asarray(0), rho_template),
-        )
-
-        return rho_tile
+        return loop_particle_batches(deposit_batch, rho_template, n_active, batch_size, particle_capacity, TILE_AXES)
 
 
 
@@ -188,9 +177,9 @@ def compute_rho(
     # build the tile index arrays for each dimension
 
     deposit_charge = deposit_one_tile
-    deposit_charge = jax.vmap(deposit_charge, in_axes=(0, 0, 0, 0, 0), out_axes=0)
-    deposit_charge = jax.vmap(deposit_charge, in_axes=(0, 0, 0, 0, 0), out_axes=0)
-    deposit_charge = jax.vmap(deposit_charge, in_axes=(0, 0, 0, 0, 0), out_axes=0)
+    deposit_charge = jax.vmap(deposit_charge, in_axes=(0, 0, 0, 0, 0), axis_name=TILE_AXES[2])
+    deposit_charge = jax.vmap(deposit_charge, in_axes=(0, 0, 0, 0, 0), axis_name=TILE_AXES[1])
+    deposit_charge = jax.vmap(deposit_charge, in_axes=(0, 0, 0, 0, 0), axis_name=TILE_AXES[0])
     # vectorize the deposit_one_tile function over the tile indices using jax.vmap
 
     rho = deposit_charge(particles.x, particles.active, tx, ty, tz)

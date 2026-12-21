@@ -17,6 +17,11 @@ from PyPIC3D.initialization import initialize_simulation
 
 
 class SimulationOutputTests(unittest.TestCase):
+    def test_invalid_particle_dump_stride_is_rejected_during_setup(self):
+        for stride in (0, -1, 1.5, True, "2"):
+            with self.subTest(stride=stride), self.assertRaisesRegex(ValueError, "particle_dump_stride"):
+                initialize_simulation({"plotting": {"particle_dump_stride": stride}})
+
     def test_writers_close_after_step_or_writer_failure(self):
         for failure in ("step", "close", "setup"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:

@@ -6,7 +6,7 @@ import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
 from PyPIC3D.particles.particle_batching import (
-    prepare_particle_batches, particle_batch_indices, number_of_particle_batches,
+    TILE_AXES, loop_particle_batches, particle_batch_indices, prepare_particle_batches,
 )
 
 from PyPIC3D.pusher.particle_interpolation import (
@@ -254,12 +254,10 @@ def hybrid_boris_geodesic_push(
         x_flat = x_tile.reshape(-1, 3)
         u_flat = u_tile.reshape(-1, 3)
 
-        n_batches = number_of_particle_batches(n_active, batch_size)
-
-        def push_batch(batch_state):
+        def push_batch(batch_index, batch_state):
             # Each active particle appears in exactly one batch, so every batch
             # reads the tile's original slots rather than the loop carry.
-            batch_index, current_x, current_u, current_half = batch_state
+            current_x, current_u, current_half = batch_state
             particle_indices, valid = particle_batch_indices(
                 active_indices,
                 n_active,
@@ -282,28 +280,20 @@ def hybrid_boris_geodesic_push(
             # Padded lanes repeat a live source index, so their writes are dropped.
             destination = jnp.where(valid, particle_indices, particle_capacity)
 
-            return (batch_index + 1,
-                    current_x.at[destination].set(new_x, mode="drop"),
+            return (current_x.at[destination].set(new_x, mode="drop"),
                     current_u.at[destination].set(new_u, mode="drop"),
                     current_half.at[destination].set(mid_x, mode="drop"))
 
-        def batches_remaining(batch_state):
-            batch_index, _, _, _ = batch_state
-            return batch_index < n_batches
-
-        _, new_x, new_u, new_half = jax.lax.while_loop(
-            batches_remaining,
-            push_batch,
-            (jnp.asarray(0), x_flat, u_flat, x_flat),
-        )
+        new_x, new_u, new_half = loop_particle_batches(
+            push_batch, (x_flat, u_flat, x_flat), n_active, batch_size, particle_capacity, TILE_AXES)
 
         return (new_x.reshape(x_tile.shape),
                 new_u.reshape(u_tile.shape),
                 new_half.reshape(x_tile.shape))
 
     local_push = push_one_tile
-    for _ in range(3):
-        local_push = jax.vmap(local_push, in_axes=(0, 0, 0, 0, None))
+    for axis_name in TILE_AXES[::-1]:
+        local_push = jax.vmap(local_push, in_axes=(0, 0, 0, 0, None), axis_name=axis_name)
     prepared_fields = TileFields(dynamic_parameters.grids.tiled_center_grid,
                                   dynamic_parameters.grids.tiled_vertex_grid,
                                   gather_metric, D_physical, B_physical)

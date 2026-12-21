@@ -51,14 +51,21 @@ is :math:`K_{ij}=-\tfrac{1}{2}\mathcal L_n\gamma_{ij}`.
 Gauge conditions
 ~~~~~~~~~~~~~~~~
 
-The lapse uses either harmonic or 1+log slicing, selected by ``gauge``:
+The ``gauge`` setting selects the lapse slicing condition.
 
 .. math::
 
    \text{harmonic:}\quad \partial_t\alpha &= -\alpha^{2}K
      + \beta^{i}\partial_i\alpha, \\
    \text{1+log:}\quad \partial_t\alpha &= -2\alpha K
+     + \beta^{i}\partial_i\alpha, \\
+   \text{cosmological 1+log:}\quad \partial_t\alpha &= -2\alpha(K-\bar K)
      + \beta^{i}\partial_i\alpha.
+
+Set ``gauge = "cosmological"`` in ``[metric]`` to select JAX_BSSN gauge 2.
+At each Runge--Kutta stage, JAX_BSSN computes :math:`\bar K` as the proper-volume
+mean of :math:`K` over the full domain, including all owned nodes in tiled runs.
+Spatially uniform :math:`K` therefore gives zero bulk slicing source.
 
 The shift uses a single-variable Gamma driver:
 
@@ -150,7 +157,7 @@ Gauge and evolution controls
      - Meaning
    * - ``gauge``
      - ``"harmonic"``
-     - ``"harmonic"`` or ``"1+log"`` slicing
+     - ``"harmonic"``, ``"1+log"``, or ``"cosmological"`` slicing
    * - ``zero_shift``
      - ``true``
      - boolean; freezes the supplied shift rather than zeroing it

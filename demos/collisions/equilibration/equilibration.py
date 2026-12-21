@@ -1,4 +1,4 @@
-"""Collision relaxation benchmarks against theory: Maxwellianization, thermalization,
+"""Collision equilibration benchmarks against theory: Maxwellianization, thermalization,
 temperature equilibration (Takizuka-Abe binary collisions), and relaxation to a
 neutral bath (background MCC). All particles share one cell (0-D plasma)."""
 import os
@@ -25,7 +25,7 @@ T_HOT, T_COLD = 120.0, 40.0     # thermalization: electron / positron temperatur
 T_E, T_I, MASS_RATIO = 100.0, 20.0, 25.0  # equilibration: electron / ion temperature [eV], m_i / m_e
 T_CUBE = 50.0                   # Maxwellianization: temperature of the uniform velocity cube [eV]
 T_GAS, T_ION, NU_MCC = 300.0, 3000.0, 1.0e6  # MCC: bath [K], initial argon ions [K], collision rate [1/s]
-OUTPUT_DIR = "outputs/collisions"
+OUTPUT_DIR = "outputs/equilibration"
 SEED = 0
 
 E, ME, KB, EPS, M_AR = 1.602176634e-19, 9.1093837e-31, 1.380649e-23, 8.8541878128e-12, 6.6335209e-26
@@ -200,7 +200,7 @@ ax[1, 1].legend()
 summary.append(f"{'mcc':18s} max |T - T_theory| / dT0 = {100 * np.max(np.abs(temps[:, 0] / KB - theory)) / (T_ION - T_GAS):.2f}%")
 
 fig.tight_layout()
-fig.savefig(f"{OUTPUT_DIR}/relaxation.png", dpi=200)
-np.savez(f"{OUTPUT_DIR}/relaxation.npz", **{f"{k}_{n}": v for k, r in results.items() for n, v in zip(("t", "T", "kurtosis"), r[:3])})
+fig.savefig(f"{OUTPUT_DIR}/equilibration.png", dpi=200)
+np.savez(f"{OUTPUT_DIR}/equilibration.npz", **{f"{k}_{n}": v for k, r in results.items() for n, v in zip(("t", "T", "kurtosis"), r[:3])})
 print("\n".join(summary))
-print(f"Saved {OUTPUT_DIR}/relaxation.png and relaxation.npz")
+print(f"Saved {OUTPUT_DIR}/equilibration.png and equilibration.npz")

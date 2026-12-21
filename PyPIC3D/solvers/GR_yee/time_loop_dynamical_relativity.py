@@ -1,6 +1,8 @@
 """Split evolution of PIC, Maxwell fields, and the BSSN geometry."""
 
 import jax
+import jax.numpy as jnp
+from jax.lax import scan
 
 from JAX_BSSN.evolution.time_evolve import (
     compute_bssn_rhs_with_matter,
@@ -163,25 +165,29 @@ def time_loop_dynamical_relativity(
                 rhs = rhs._replace(lapse=lapse_dot, shift=shift_dot)
         return rhs
 
-    # Each intermediate geometry is projected before evaluating its sources.
-    k1 = gravity_rhs(state, time)
-    stage2 = jax.tree_util.tree_map(lambda q, k: q + 0.5 * dt * k, state, k1)
-    stage2 = prepare_geometry(stage2, time + 0.5 * dt)
-    k2 = gravity_rhs(stage2, time + 0.5 * dt)
+    # The last two entries are the k4 geometry and the projected RK4 endpoint.
+    c = jnp.array([0., 0.5, 0.5, 1., 1.])
+    weights = jnp.array([1., 2., 2., 1.])
 
-    stage3 = jax.tree_util.tree_map(lambda q, k: q + 0.5 * dt * k, state, k2)
-    stage3 = prepare_geometry(stage3, time + 0.5 * dt)
-    k3 = gravity_rhs(stage3, time + 0.5 * dt)
+    def rk4_stage(carry, coefficients):
+        stage, k_sum = carry
+        stage_c, next_c, weight = coefficients
+        k = gravity_rhs(stage, time + stage_c * dt)
+        k_sum = jax.tree.map(lambda total, slope: total + weight * slope, k_sum, k)
 
-    stage4 = jax.tree_util.tree_map(lambda q, k: q + dt * k, state, k3)
-    stage4 = prepare_geometry(stage4, time + dt)
-    k4 = gravity_rhs(stage4, time + dt)
+        # Every stage starts from the same prepared state. Only k4 completes
+        # the weighted sum, so the other stages use the current slope alone.
+        def advance(q, slope, total):
+            return q + jnp.where(stage_c == 1., dt * total / 6, next_c * dt * slope)
 
-    final_state = jax.tree_util.tree_map(
-        lambda q, a, b, c, d: q + dt * (a + 2 * b + 2 * c + d) / 6,
-        state, k1, k2, k3, k4,
+        stage = jax.tree.map(advance, state, k, k_sum)
+        stage = prepare_geometry(stage, time + next_c * dt)
+        return (stage, k_sum), None
+
+    (final_state, _), _ = scan(
+        rk4_stage, (state, jax.tree.map(jnp.zeros_like, state)),
+        (c[:-1], c[1:], weights), unroll=1,
     )
-    final_state = prepare_geometry(final_state, time + dt)
 
     metric = build_bssn_metric(final_state, static_parameters, dynamic_parameters)
     particles, fields = rephase_pic_state(

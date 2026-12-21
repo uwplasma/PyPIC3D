@@ -1,6 +1,7 @@
 """Numerical-relativity state carried by the dynamical PIC parameters."""
 
 from typing import NamedTuple
+from inspect import signature
 import math
 from numbers import Integral, Real
 
@@ -90,9 +91,10 @@ def load_bssn_parameters_from_toml(config, static_parameters, dynamic_parameters
             controls[name] = value
     if "gauge" in metric_config:
         gauge = metric_config["gauge"]
-        if gauge not in ("harmonic", "1+log"):
-            raise ValueError("[metric] gauge must be 'harmonic' or '1+log'")
-        controls["gauge"] = {"harmonic": 0, "1+log": 1}[gauge]
+        gauge_codes = {"harmonic": 0, "1+log": 1, "cosmological": 2}
+        if not isinstance(gauge, str) or gauge not in gauge_codes:
+            raise ValueError("[metric] gauge must be 'harmonic', '1+log', or 'cosmological'")
+        controls["gauge"] = gauge_codes[gauge]
     if "zero_shift" in metric_config:
         if not isinstance(metric_config["zero_shift"], bool):
             raise ValueError("[metric] zero_shift must be a boolean")
@@ -199,6 +201,12 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
             dx=dx, dt=dynamic_parameters.dt, zero_shift=1, gauge=0,
             x_min=origins[0], y_min=origins[1], z_min=origins[2])
         evolution_parameters = evolution_parameters._replace(**overrides)
+    if evolution_parameters.gauge == 2:
+        from JAX_BSSN.evolution.time_evolve import compute_bssn_rhs_with_matter
+
+        # Before the stage-mean API, JAX_BSSN evolved every nonzero gauge as 1+log.
+        if "mean_K" not in signature(compute_bssn_rhs_with_matter).parameters:
+            raise ValueError("Cosmological slicing requires an updated JAX_BSSN with gauge 2 support")
     if abs(float(evolution_parameters.dx) - dx) > 1.e-12 * abs(dx):
         raise ValueError("BSSN and PIC spatial spacings must agree")
     if float(evolution_parameters.dt) != float(dynamic_parameters.dt):

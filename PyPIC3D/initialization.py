@@ -1,5 +1,6 @@
 import os
 import math
+from numbers import Integral
 from types import SimpleNamespace
 
 import jax
@@ -336,6 +337,7 @@ def default_parameters():
         "plotvelocities": False,
         "plotchargedensity": False,
         "plot_openpmd_particles": False,
+        "particle_dump_stride": 1,
         "plot_openpmd_fields": False,
         "plotting_interval": 10,
         "openpmd_field_queue_size": 2,
@@ -463,6 +465,11 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
             dynamic_config,
             plotting_parameters,
         )
+
+    particle_dump_stride = plotting_parameters["particle_dump_stride"]
+    if (isinstance(particle_dump_stride, bool) or not isinstance(particle_dump_stride, Integral)
+            or particle_dump_stride < 1):
+        raise ValueError("plotting.particle_dump_stride must be a positive integer.")
 
     print(f"Initializing Simulation: { static_config['name'] }\n")
     print(f"Using boundary conditions: x: {static_config['x_bc']}, y: {static_config['y_bc']}, z: {static_config['z_bc']}\n")
@@ -725,6 +732,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
             species_config=species_config,
             species_names=particle_species_names,
             metric=metric,
+            particle_dump_stride=particle_dump_stride,
         )
 
     E, B, J, phi, rho = initialize_fields(static_parameters, dynamic_parameters)
