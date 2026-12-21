@@ -1,3 +1,4 @@
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 from functools import partial
 
 import jax
@@ -32,6 +33,9 @@ def compute_rho(
 ):
 
     
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import charge_density
+        return charge_density(particles, species_config, rho, static_parameters, dynamic_parameters)
     dx = dynamic_parameters.dx
     dy = dynamic_parameters.dy
     dz = dynamic_parameters.dz
@@ -193,7 +197,7 @@ def compute_rho(
     )
     # fold charge deposited into tile ghost cells back to the owner interiors
 
-    if (static_parameters.solver in ("static_metric", "dynamic_metric")
+    if (static_parameters.solver in GR_METRIC_SOLVERS
             and static_parameters.current_filter != "none"):
         from PyPIC3D.relativity.filtering import filter_gr_grid
 

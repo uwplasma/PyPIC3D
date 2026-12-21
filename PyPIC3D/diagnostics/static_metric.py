@@ -1,4 +1,6 @@
 """Finite-difference constraints and radial particle/charge budgets."""
+
+from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
 from typing import NamedTuple
 import jax
 import jax.numpy as jnp
@@ -21,8 +23,31 @@ def electromagnetic_constraints(particles, species, fields, static, dynamic):
     from PyPIC3D.deposition.rho import compute_rho
 
     charge = compute_rho(particles, species, fields[3], static, dynamic)
-    magnetic = fields[7][2] if static.solver == "dynamic_metric" else fields[1]
+    magnetic = fields[7][2] if static.solver in DYNAMIC_METRIC_SOLVERS else fields[1]
     return divergence(fields[0], dynamic) - 4 * jnp.pi * charge, divergence(magnetic, dynamic, forward=True)
+
+
+def continuity_residual(old, new, current, species, static, dynamic, *, after_dynamic=None):
+    """Native continuity residual for one actual PIC interval, before averaging."""
+    from PyPIC3D.deposition.rho import compute_rho
+    template = jnp.zeros_like(current[0])
+    before = compute_rho(old, species, template, static, dynamic)
+    after = compute_rho(new, species, template, static, dynamic if after_dynamic is None else after_dynamic)
+    return (after - before)/dynamic.dt + divergence(current, dynamic)
+
+
+def shell_continuity_error(old, new, current, species, static, dynamic, after_dynamic):
+    """Maximum shell-integrated charge defect in a PIC half-step, including puncture charge."""
+    from PyPIC3D.deposition.rho import compute_rho
+    g, nr = static.guard_cells, static.tile_shape[0]
+    ray = (0, 0, 0, slice(g, g+nr), g, g)
+    template = jnp.zeros_like(current[0])
+    before = compute_rho(old, species, template, static, dynamic)[ray]
+    after = compute_rho(new, species, template, static, after_dynamic)[ray]
+    edges = jnp.arange(nr+1)*dynamic.dx
+    volume = (4*jnp.pi/3)*jnp.diff(edges**3)
+    flux = 4*jnp.pi*edges[1:]**2*current[0][ray]
+    return jnp.max(jnp.abs(volume*(after-before) + dynamic.dt*jnp.diff(flux, prepend=0.)))
 
 
 def bssn_constraint_norms(particles, species, fields, static, dynamic, *, source_filter="none"):
@@ -46,6 +71,19 @@ def bssn_constraint_norms(particles, species, fields, static, dynamic, *, source
         from PyPIC3D.relativity.dynamical_relativity import bssn_tile_layout
         return tiled_constraint_norms(bssn.state, static.bssn_evolution_parameters,
                                       bssn_tile_layout(static), rho=rho, momentum=momentum)
+    if static.solver == "dynamic_metric_spherical_sym":
+        from JAX_BSSN.cartoon.spherical_symmetry.reconstruction import reconstruct_cartoon_support
+        from JAX_BSSN.evolution.time_evolve import enforce_algebraic_constraints
+        from PyPIC3D.relativity.spherical_symmetry import reconstruct_field
+        params = static.bssn_evolution_parameters
+        x = (jnp.arange(bssn.state.lapse.shape[0]) - 3.5)[:, None, None] * params.dx
+        t = (jnp.arange(9) - 4) * params.dx
+        rho, momentum = tuple(reconstruct_field(v, x, t[None, :, None], t[None, None, :], params.dx)
+                              for v in (rho, momentum))
+        support = enforce_algebraic_constraints(reconstruct_cartoon_support(bssn.state, params))
+        violations = compute_all_constraints_with_matter(support, params, rho, momentum)
+        violations = jax.tree.map(lambda v: v[..., 4:, 4:5, 4:5], violations)
+        return compute_constraint_norms(violations)
     violations = compute_all_constraints_with_matter(
         bssn.state, static.bssn_evolution_parameters, rho, momentum)
     return compute_constraint_norms(violations)
@@ -101,6 +139,9 @@ def step_diagnostics(old, new, current, species, static, dynamic):
     from PyPIC3D.deposition.rho import compute_rho
     g = static.guard_cells
     lower, upper = grid_domain_bounds(dynamic)[0]
+    spherical = static.solver == "dynamic_metric_spherical_sym"
+    if spherical:
+        lower, upper = 0., static.tile_shape[0]*dynamic.dx
     absorbing = static.particle_boundary_conditions[0] == BC_ABSORBING
     low = new.active & (new.x[..., 0] < lower) & absorbing
     high = new.active & (new.x[..., 0] > upper) & absorbing
@@ -115,6 +156,12 @@ def step_diagnostics(old, new, current, species, static, dynamic):
     last = g+static.tile_shape[0]-1
     out = jnp.array([-jnp.sum(flux[0, :, :, g-1]*weights[0, :, :, g]),
                     jnp.sum(flux[-1, :, :, last]*weights[-1, :, :, last])])
+    if spherical:
+        edges = jnp.arange(static.tile_shape[0]+1)*dynamic.dx
+        volumes = 4*jnp.pi/3*(edges[1:]**3-edges[:-1]**3)
+        removed = jnp.zeros_like(rho).at[0, 0, 0, g:-g, g, g].set(
+            rho[0, 0, 0, g:-g, g, g]*volumes)
+        out = jnp.array((0., 4*jnp.pi*upper**2*current[0][0, 0, 0, last, g, g]))
     out = jnp.where(absorbing, out, 0.)
     displacement = jnp.abs(new.x-old.x)/jnp.array([dynamic.dx, dynamic.dy, dynamic.dz])
     invalid = jnp.any(old.active & (jnp.any(displacement > 1+1e-12, axis=-1) |

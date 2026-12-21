@@ -1,0 +1,225 @@
+"""Spherical frame changes, shell deposition, and Cartesian support."""
+
+import unittest
+from unittest.mock import patch
+import jax
+import jax.numpy as jnp
+
+from tests.kernel_fixtures import kernel_parameters, empty_tiled_vector
+from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
+from PyPIC3D.relativity.bssn_parameters import build_bssn_parameters
+from PyPIC3D.relativity.spherical_symmetry import (
+    fold_particles, deposit_profile, build_metric, refresh_vector,
+    particle_sources, direct_current,
+)
+from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
+from PyPIC3D.relativity.interpolate_metric import interpolate_metric
+
+
+def spherical_state(nr=24, dx=.1):
+    static, dynamic = kernel_parameters(
+        Nx=nr, Ny=1, Nz=1, x_wind=nr*dx, y_wind=dx, z_wind=dx,
+        x_min=.5*dx, y_min=0., z_min=0., tile_shape=(nr, 1, 1),
+        guard_cells=4, solver="dynamic_metric_spherical_sym", metric="numerical",
+        particle_pusher="hybrid_boris_geodesic", current_deposition="GR_direct",
+        boundary_conditions=(3, 0, 0), particle_boundary_conditions=(2, 0, 0),
+        shape_factor=2, dt=.01, particle_batch_size=8)
+    static, bssn = build_bssn_parameters(static, dynamic, evolution_parameters={"nu": 0.})
+    return static, dynamic._replace(bssn_parameters=bssn)
+
+
+class SphericalSymmetryTests(unittest.TestCase):
+    def test_fold_preserves_radial_and_tangential_momentum(self):
+        x = jnp.array(((3., 4., 0.), (-2., 0., 0.), (0., 0., 0.), (9., 8., 7.)))
+        u = jnp.array(((.2, .7, .3), (-.4, .2, .1), (.2, .3, .4), (1., 2., 3.)))
+        particles = TiledParticles(x, u, jnp.array((True, True, True, False)))
+        folded = jax.jit(fold_particles)(particles)
+        assert bool(jnp.allclose(folded.x[:3], jnp.array(((5., 0., 0.), (2., 0., 0.), (0., 0., 0.))), atol=1.e-14))
+        assert bool(jnp.allclose(jnp.sum(folded.u**2, axis=-1), jnp.sum(u**2, axis=-1), rtol=1.e-14, atol=1.e-14))
+        assert bool(jnp.allclose(folded.u[:2, 0], jnp.sum(x[:2]*u[:2], axis=-1)/jnp.linalg.norm(x[:2], axis=-1), atol=1.e-14))
+        assert bool(jnp.array_equal(folded.x[-1], x[-1]))
+        assert bool(jnp.array_equal(folded.u[-1], u[-1]))
+
+    def test_fold_eager_jit_and_angular_momentum(self):
+        x = jnp.array(((.03, -.04, .02), (-.01, 0., 0.), (0., 0., 0.)))
+        u = jnp.array(((.2, .3, -.1), (-.4, .1, .2), (.2, .3, .4)))
+        particles = TiledParticles(x, u, jnp.ones(3, bool))
+        eager = fold_particles(particles)
+        compiled = jax.jit(fold_particles)(particles)
+        for a, b in zip(jax.tree.leaves(eager), jax.tree.leaves(compiled)):
+            assert bool(jnp.allclose(a, b, rtol=1.e-13, atol=1.e-14))
+        angular = jnp.sum(jnp.cross(x, u)**2, axis=-1)
+        assert bool(jnp.allclose(eager.x[:, 0]**2*jnp.sum(eager.u[:, 1:]**2, axis=-1),
+                                angular, rtol=1.e-13, atol=1.e-14))
+        assert bool(jnp.allclose(eager.u[-1], u[-1], atol=1.e-14))
+
+    def test_shell_proper_volume_occurs_once(self):
+        static, dynamic = spherical_state()
+        state = dynamic.bssn_parameters.state
+        state = state._replace(conformal_factor=jnp.full_like(state.conformal_factor, .5))
+        metric = build_metric(state, static, dynamic)
+        x = jnp.array((.75, 0., 0.)).reshape(1, 1, 1, 1, 1, 3)
+        u = jnp.array((.2, .3, .4)).reshape(x.shape)
+        particles = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.array((2.,)), jnp.array((3.,)), jnp.array((.1,)), jnp.ones((1, 3), bool))
+        rho, momentum, stress = jax.jit(lambda p: particle_sources(p, species, metric, static, dynamic))(particles)
+        edges = jnp.arange(25)*dynamic.dx
+        proper_volume = 8.*4*jnp.pi/3*(edges[1:]**3 - edges[:-1]**3)
+        Gamma = jnp.sqrt(1. + .25*jnp.sum(u*u))
+        assert bool(jnp.isclose(jnp.sum(rho[4:, 0, 0]*proper_volume), .3*Gamma, rtol=1.e-12, atol=1.e-12))
+        assert bool(jnp.isclose(jnp.sum(momentum[0, 4:, 0, 0]*proper_volume), .3*.2, rtol=1.e-12, atol=1.e-12))
+        assert bool(jnp.isclose(jnp.sum(stress[0, 0, 4:, 0, 0]*proper_volume), .3*.2**2/Gamma, rtol=1.e-12, atol=1.e-12))
+
+    def test_particle_initialization_uses_the_reference_ray_and_shell_weights(self):
+        from PyPIC3D.particles.particle_initialization import load_particles_from_toml
+        static, dynamic = spherical_state()
+        config = {"particle1": dict(name="shells", charge=0., mass=1., N_particles=16,
+                                   temperature=0., weight=.25)}
+        particles, species, *_ = load_particles_from_toml(config, static, dynamic)
+        assert bool(jnp.all(particles.x[..., 1:] == 0.))
+        assert bool(jnp.all((particles.x[..., 0] >= 0.) & (particles.x[..., 0] <= 2.4)))
+        assert bool(jnp.all(species.weight == .25))
+        del config["particle1"]["weight"]
+        config["particle1"]["number_density"] = 1.
+        with self.assertRaisesRegex(ValueError, "shell weight"):
+            load_particles_from_toml(config, static, dynamic)
+
+    def test_shell_charge_integral_including_origin_shapes(self):
+        radius = jnp.array((0., .01, .05, .17, .61, 1.2))
+        charge = jnp.array((1., -.2, .5, 2., .8, -.3))
+        edges = jnp.arange(25)*.1
+        volume = 4*jnp.pi/3*(edges[1:]**3 - edges[:-1]**3)
+        for order in (1, 2):
+            rho = jax.jit(lambda r, q: deposit_profile(r, q, 24, .1, order))(radius, charge)
+            assert bool(jnp.isclose(jnp.sum(rho*volume), jnp.sum(charge), rtol=1.e-13, atol=1.e-13))
+
+    def test_direct_current_continuity_and_gauss_refine(self):
+        from PyPIC3D.diagnostics.static_metric import divergence
+        errors = []
+        for nr in (32, 64, 128):
+            dx = 4./nr
+            static, dynamic = spherical_state(nr, dx)
+            radius = 1.+(jnp.arange(8192)+.5)/8192
+            density = ((radius-1.)*(2.-radius))**4
+            charge = 4*jnp.pi*radius**2*density/8192
+            velocity, dt = .1*radius, .2*dx
+            before = deposit_profile(radius, charge, nr, dx, 2)
+            after = deposit_profile(radius+dt*velocity, charge, nr, dx, 2)
+            radial = deposit_profile(radius+.5*dt*velocity, charge*velocity,
+                                     nr, dx, 2, offset=1., parity=-1.)
+            zero = empty_tiled_vector(static, dynamic)
+            current = refresh_vector((zero[0].at[0, 0, 0, 4:-4, 4, 4].set(radial), *zero[1:]),
+                                     static, D_FIELD_LOCATIONS)
+            divJ = divergence(current, dynamic)[0, 0, 0, 4:-4, 4, 4]
+            residual = (after-before)/dt + divJ
+            errors.append(jnp.sqrt(jnp.mean(residual**2)))
+            # D_new = D_old - 4*pi*dt*J: direct current changes Gauss by
+            # exactly the continuity defect, rather than preserving it.
+            delta_gauss = -4*jnp.pi*dt*divJ - 4*jnp.pi*(after-before)
+            assert bool(jnp.allclose(delta_gauss, -4*jnp.pi*dt*residual, rtol=1.e-12, atol=1.e-15))
+        assert float(errors[0]/errors[1]) > 2.8
+        assert float(errors[1]/errors[2]) > 2.8
+        assert float(errors[-1]) > 1.e-8  # This is not a charge-conserving deposit.
+
+    def test_flat_metric_on_all_support_locations(self):
+        static, dynamic = spherical_state()
+        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        for sample in (*metric.D, *metric.B, metric.center, metric.vertex):
+            assert bool(jnp.allclose(sample.gamma, jnp.eye(3), rtol=1.e-13, atol=1.e-13))
+            assert bool(jnp.allclose(sample.lapse, 1., rtol=1.e-13, atol=1.e-13))
+            assert bool(jnp.all(jnp.isfinite(sample.gamma)))
+
+    def test_gravity_rhs_projects_interpolated_support_constraints(self):
+        from PyPIC3D.relativity import spherical_symmetry as spherical
+        static, dynamic = spherical_state()
+        parameters = static.bssn_evolution_parameters
+        state = dynamic.bssn_parameters.state
+        r = (jnp.arange(24)+.5)*dynamic.dx
+        radial, tangential = jnp.exp(.4*r*r), jnp.exp(-.2*r*r)
+        diagonal = jnp.eye(3)[..., None]
+        metric = diagonal*jnp.stack((radial, tangential, tangential))[:, None, :]
+        A = metric*jnp.stack((.2*r*r, -.1*r*r, -.1*r*r))[:, None, :]
+        state = state._replace(conformal_metric=spherical.compact_field(metric),
+                               traceless_K=spherical.compact_field(A))
+
+        def algebraic_errors(support):
+            gamma = jnp.moveaxis(support.conformal_metric, (0, 1), (-2, -1))
+            A = jnp.moveaxis(support.traceless_K, (0, 1), (-2, -1))
+            trace = jnp.einsum("...ij,...ij->...", jnp.linalg.inv(gamma), A)
+            return jnp.max(jnp.abs(jnp.linalg.det(gamma)-1.)), jnp.max(jnp.abs(trace))
+
+        # The compact state satisfies both constraints, but independent
+        # interpolation of its nonlinear components does not preserve them.
+        for error in algebraic_errors(state):
+            assert float(error) < 1.e-13
+        support = spherical.reconstruct_cartoon_support(state, parameters)
+        for error in algebraic_errors(support):
+            assert float(error) > 1.e-8
+
+        def check_support(support, *sources):
+            determinant_error, trace_error = algebraic_errors(support)
+            # Return the full-support maxima in scalar slots so the subsequent
+            # projection onto the radial axis cannot hide off-axis violations.
+            return support._replace(lapse=jnp.full_like(support.lapse, determinant_error),
+                                    trace_K=jnp.full_like(support.trace_K, trace_error))
+
+        rho, momentum, stress = (jnp.zeros_like(v) for v in
+                                 (state.lapse, state.shift, state.traceless_K))
+        rhs = lambda state: spherical.gravity_rhs(state, parameters, rho, momentum, stress)
+        with patch.object(spherical, "compute_bssn_rhs_with_matter", side_effect=check_support):
+            for result in (rhs(state), jax.jit(rhs)(state)):
+                assert bool(jnp.allclose(result.lapse, 0., rtol=0., atol=1.e-13))
+                assert bool(jnp.allclose(result.trace_K, 0., rtol=0., atol=1.e-13))
+
+    def test_radial_linear_vector_at_native_yee_coordinates(self):
+        static, dynamic = spherical_state()
+        vector = empty_tiled_vector(static, dynamic)
+        profile = dynamic.grids.tiled_vertex_grid[0][0, 0, 0, 4:-4]
+        vector = (vector[0].at[0, 0, 0, 4:-4, 4, 4].set(profile), *vector[1:])
+        result = jax.jit(lambda v: refresh_vector(v, static, D_FIELD_LOCATIONS))(vector)
+        # Away from the asymptotic continuation a linear radial vector is
+        # exactly (x,y,z), including samples whose integer-radius grid hits 0.
+        for i, location in enumerate(D_FIELD_LOCATIONS):
+            axis = (dynamic.grids.tiled_vertex_grid if location[i] == "V" else dynamic.grids.tiled_center_grid)[i][0, 0, 0]
+            shape = [1, 1, 1]
+            shape[i] = axis.size
+            expected = jnp.broadcast_to(axis.reshape(shape), result[i].shape[-3:])
+            assert bool(jnp.allclose(result[i][0, 0, 0, 1:16, 2:7, 2:7], expected[1:16, 2:7, 2:7], rtol=1.e-12, atol=1.e-12))
+
+    def test_tangential_stress_and_radial_direct_current(self):
+        static, dynamic = spherical_state()
+        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        x = jnp.array((.75, 0., 0.)).reshape(1, 1, 1, 1, 1, 3)
+        u = jnp.array((.2, .3, .4)).reshape(x.shape)
+        particles = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.array((2.,)), jnp.array((3.,)), jnp.array((.1,)), jnp.ones((1, 3), bool))
+        rho, momentum, stress = particle_sources(particles, species, metric, static, dynamic)
+        assert bool(jnp.array_equal(stress[1, 1], stress[2, 2]))
+        assert bool(jnp.all(momentum[1:] == 0.))
+        assert bool(jnp.all(stress[0, 1] == 0.))
+        edges = jnp.arange(25)*dynamic.dx
+        volume = 4*jnp.pi/3*(edges[1:]**3 - edges[:-1]**3)
+        Gamma = jnp.sqrt(1. + .2**2 + .3**2 + .4**2)
+        assert bool(jnp.isclose(jnp.sum(rho[4:, 0, 0]*volume), .3*Gamma, rtol=1.e-12, atol=1.e-12))
+        assert bool(jnp.isclose(jnp.sum(stress[1, 1, 4:, 0, 0]*volume), .3*(.3**2+.4**2)/(2*Gamma), rtol=1.e-12, atol=1.e-12))
+        current = direct_current(particles, species, empty_tiled_vector(static, dynamic), metric, static, dynamic)
+        assert bool(jnp.all(jnp.isfinite(current[0])))
+        assert bool(jnp.allclose(current[1][0, 0, 0, :, 3, 4],
+                                -current[1][0, 0, 0, :, 4, 4], rtol=1.e-13, atol=1.e-13))
+
+    def test_off_axis_midpoint_sees_radial_lapse_gradient(self):
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+        static, dynamic = spherical_state()
+        r = (jnp.arange(24)+.5)*dynamic.dx
+        state = dynamic.bssn_parameters.state._replace(lapse=compact_field(1.+.02*r*r))
+        metric = build_metric(state, static, dynamic)
+        local = jax.tree.map(lambda v: v[0, 0, 0], metric.center)
+        grid = tuple(v[0, 0, 0] for v in dynamic.grids.tiled_center_grid)
+        position = jnp.array((.75, .03, -.02))
+        sample = interpolate_metric(local, position, grid, "numerical", (True, True, True), (4, 4, 4))
+        assert bool(jnp.isclose(sample.lapse, 1.+.02*jnp.sum(position**2), rtol=1.e-12, atol=1.e-12))
+        assert bool(jnp.allclose(sample.grad_lapse, .04*position, rtol=1.e-10, atol=1.e-12))
+
+
+if __name__ == "__main__":
+    unittest.main()

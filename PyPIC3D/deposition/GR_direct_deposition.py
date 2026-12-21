@@ -38,6 +38,9 @@ def GR_direct_deposition(
         sqrt(gamma) J^i = (q / d^3x) * S(x) * (alpha v^i - beta^i).
     """
 
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import direct_current
+        return direct_current(particles, species_config, J, metric, static_parameters, dynamic_parameters)
     center_metric = particle_metric(metric, static_parameters, dynamic_parameters)
     tile_shape = tuple(int(width) for width in static_parameters.tile_shape)
     g = int(static_parameters.guard_cells)

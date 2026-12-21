@@ -1,3 +1,4 @@
+from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS, GR_METRIC_SOLVERS
 import math
 import jax.numpy as jnp
 from numbers import Integral
@@ -50,6 +51,7 @@ class StaticParameters(NamedTuple):
     metric_backreaction: bool = True
     lapse_deleting: bool = False
     lapse_threshold: float = 0.1
+    puncture_charge_transfer: bool = False
     collisions: tuple = ()
     bssn_evolution_parameters: object = None
     # JAX_BSSN's own BSSNParameters: every field is a run constant, and JAX_BSSN
@@ -107,13 +109,21 @@ def build_static_parameters(static_config):
     """
 
     static_config = dict(static_config)
-    if static_config.get("lapse_deleting", False) and static_config.get("solver") not in ("static_metric", "dynamic_metric"):
-        raise ValueError("lapse_deleting requires solver='static_metric' or 'dynamic_metric'")
+    cartoon_current = static_config.get("current_deposition") == "cartoon_esirkepov"
+    if cartoon_current and static_config.get("solver") != "dynamic_metric_spherical_sym":
+        raise ValueError("cartoon_esirkepov requires spherical Cartoon geometry")
+    if static_config.get("puncture_charge_transfer") and not (cartoon_current and static_config.get("lapse_deleting")):
+        raise ValueError("Puncture charge transfer requires cartoon_esirkepov and lapse deletion")
+    particle_bc = _axis_tuple(static_config.get("particle_boundary_conditions", (0, 0, 0)))
+    if any(code not in (0, 1, 2) for code in particle_bc):
+        raise ValueError("Particle boundary codes must be periodic (0), reflecting (1), or absorbing (2)")
+    if static_config.get("lapse_deleting", False) and static_config.get("solver") not in GR_METRIC_SOLVERS:
+        raise ValueError("lapse_deleting requires a GR metric solver")
     lapse_threshold = static_config.get("lapse_threshold", 0.1)
     if (isinstance(lapse_threshold, bool) or not math.isfinite(float(lapse_threshold))
             or float(lapse_threshold) <= 0):
         raise ValueError("lapse_threshold must be finite and positive")
-    if static_config.get("gr_work_energy_theorem", False) and static_config.get("solver") != "dynamic_metric":
+    if static_config.get("gr_work_energy_theorem", False) and static_config.get("solver") not in DYNAMIC_METRIC_SOLVERS:
         raise ValueError("GR work-energy theorem requires solver='dynamic_metric'")
     energy_reference = static_config.get("gr_work_energy_reference")
     if energy_reference is not None and (
@@ -132,7 +142,7 @@ def build_static_parameters(static_config):
     if horizon_cells and (static_config.get('solver') != 'static_metric'
                           or static_config.get('metric') != 'kerr_schild_spherical'):
         raise ValueError('Horizon field layers require the spherical Kerr-Schild solver')
-    hybrid = (static_config.get("solver") in ("static_metric", "dynamic_metric") or
+    hybrid = (static_config.get("solver") in GR_METRIC_SOLVERS or
               static_config.get("particle_pusher") == "hybrid_boris_geodesic")
     if static_config.get("guard_cells") is None:
         static_config["guard_cells"] = 3 if hybrid else 2
@@ -190,7 +200,7 @@ def build_static_parameters(static_config):
         supergaussian_active=bool(static_config.get("supergaussian_active", False)),
         supergaussian_layers=tuple(static_config.get("supergaussian_layers", ())),
         boundary_conditions=_axis_tuple(static_config["boundary_conditions"]),
-        particle_boundary_conditions=_axis_tuple(static_config.get("particle_boundary_conditions", (0, 0, 0))),
+        particle_boundary_conditions=particle_bc,
         field_mesh=field_mesh,
         horizon_field_cells=int(horizon_cells),
         sin_chi=float(static_config.get("sin_chi", 0.0)),
@@ -200,6 +210,7 @@ def build_static_parameters(static_config):
         metric_backreaction=bool(static_config.get("metric_backreaction", True)),
         lapse_deleting=bool(static_config.get("lapse_deleting", False)),
         lapse_threshold=float(lapse_threshold),
+        puncture_charge_transfer=bool(static_config.get("puncture_charge_transfer", False)),
     )
 
 
@@ -258,7 +269,7 @@ def _output_value(value):
 def static_parameters_for_output(static_parameters):
     skip = {"field_mesh", "collisions", "bssn_evolution_parameters"}
     static_items = static_parameters._asdict()
-    if static_parameters.solver in ("static_metric", "dynamic_metric"):
+    if static_parameters.solver in GR_METRIC_SOLVERS:
         from PyPIC3D.relativity.interpolate_metric import RECONSTRUCTION
         static_items["particle_metric_reconstruction"] = RECONSTRUCTION
     result = {

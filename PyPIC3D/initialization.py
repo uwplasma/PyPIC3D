@@ -1,3 +1,4 @@
+from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS, GR_METRIC_SOLVERS
 import os
 import math
 from numbers import Integral
@@ -104,7 +105,7 @@ def validate_field_solver(solver):
     Keep the active field-solver names explicit so stale configs do not silently
     fall through to a different numerical update.
     """
-    supported_solvers = ("electrodynamic_yee", "electrostatic", "static_metric", "dynamic_metric", "dark_matter_yee")
+    supported_solvers = ("electrodynamic_yee", "electrostatic", "static_metric", *DYNAMIC_METRIC_SOLVERS, "dark_matter_yee")
     if solver not in supported_solvers:
         raise ValueError(
             f"Unsupported solver: {solver}. Use one of {supported_solvers}."
@@ -112,11 +113,13 @@ def validate_field_solver(solver):
 
 
 def _encode_current_calculation(current_calculation):
-    if current_calculation not in ("j_from_rhov", "esirkepov", "GR_direct_deposition"):
+    if current_calculation not in ("j_from_rhov", "esirkepov", "GR_direct_deposition", "cartoon_esirkepov"):
         raise ValueError(
             "Unsupported current_calculation. Use 'j_from_rhov', 'esirkepov', "
-            "or 'GR_direct_deposition'."
+            "'GR_direct_deposition', or 'cartoon_esirkepov'."
         )
+    if current_calculation == "cartoon_esirkepov":
+        return current_calculation
     if current_calculation == "esirkepov":
         return "esirkepov"
     if current_calculation == "GR_direct_deposition":
@@ -126,7 +129,7 @@ def _encode_current_calculation(current_calculation):
 
 def _validate_current_filter_contract(static_config):
     charge_conserving = static_config["current_calculation"] == "esirkepov"
-    gr_metric = static_config["solver"] in ("static_metric", "dynamic_metric")
+    gr_metric = static_config["solver"] in GR_METRIC_SOLVERS
     if gr_metric and static_config["filter_j"] != "none":
         if static_config.get("metric", "flat_cartesian") not in ("flat_cartesian", "numerical"):
             raise ValueError("Matched GR filtering requires a Cartesian metric")
@@ -146,17 +149,17 @@ def _validate_tiled_yee_configuration(static_config, dynamic_config):
     Keep the first tile-native PIC path tied to the kernels that exist today.
     """
 
-    if static_config["solver"] in ("static_metric", "dynamic_metric"):
-        if static_config["current_calculation"] not in ("GR_direct_deposition", "esirkepov"):
+    if static_config["solver"] in GR_METRIC_SOLVERS:
+        if static_config["current_calculation"] not in ("GR_direct_deposition", "esirkepov", "cartoon_esirkepov"):
             raise ValueError(
                 "GR solvers require current_calculation='GR_direct_deposition' "
-                "or current_calculation='esirkepov'"
+                "or 'esirkepov', or 'cartoon_esirkepov' in spherical geometry"
             )
         if static_config["particle_pusher"] != "hybrid_boris_geodesic":
             raise ValueError("GR solvers require particle_pusher='hybrid_boris_geodesic'")
     elif static_config["current_calculation"] not in ("j_from_rhov", "esirkepov"):
         raise ValueError("Yee runtime currently supports current_calculation='j_from_rhov' or 'esirkepov'")
-    if static_config["solver"] not in ("static_metric", "dynamic_metric") and static_config["particle_pusher"] not in ("boris", "higuera_cary"):
+    if static_config["solver"] not in GR_METRIC_SOLVERS and static_config["particle_pusher"] not in ("boris", "higuera_cary"):
         raise ValueError("Yee runtime currently supports only particle_pusher='boris' or 'higuera_cary'")
     if static_config["filter_j"] not in ("none", "digital", "bilinear"):
         raise ValueError("Yee runtime currently supports only filter_j='none', filter_j='digital', or 'bilinear'")
@@ -184,7 +187,7 @@ def _validate_static_metric_conducting_widths(static_parameters, grid_shape):
     mirror images reach the opposite wall and the projection is no longer exact.
     """
 
-    if static_parameters.solver not in ("static_metric", "dynamic_metric"):
+    if static_parameters.solver not in GR_METRIC_SOLVERS:
         return
     g = int(static_parameters.guard_cells)
     for axis, (bc, cells) in enumerate(zip(static_parameters.boundary_conditions, grid_shape)):
@@ -356,6 +359,7 @@ def default_parameters():
         "particle_y_bc": "periodic",
         "particle_z_bc": "periodic",
         "lapse_deleting": False,
+        "puncture_charge_transfer": False,
         "lapse_threshold": 0.1,
         "x_bc": "periodic",
         "y_bc": "periodic",
@@ -471,13 +475,13 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         raise ValueError("plotting.particle_dump_stride must be a positive integer.")
 
     print(f"Initializing Simulation: { static_config['name'] }\n")
-    print(f"Using boundary conditions: x: {static_config['x_bc']}, y: {static_config['y_bc']}, z: {static_config['z_bc']}\n")
 
     solver = static_config["solver"]
     validate_field_solver(solver)
     electrostatic = solver == "electrostatic"
     static_metric = solver == "static_metric"
-    dynamic_metric = solver == "dynamic_metric"
+    dynamic_metric = solver in DYNAMIC_METRIC_SOLVERS
+    spherical = solver == "dynamic_metric_spherical_sym"
     gr_metric = static_metric or dynamic_metric
     dark_matter = solver == "dark_matter_yee"
     distributed = jax.process_count() > 1
@@ -510,9 +514,30 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
             if key not in config.get("simulation_parameters", {}) and key not in config.get("dynamic_parameters", {}):
                 dynamic_config[key] = value
         for key, value in (("particle_pusher", "hybrid_boris_geodesic"),
-                           ("current_calculation", "esirkepov"), ("filter_j", "none")):
+                           ("current_calculation", "GR_direct_deposition" if spherical else "esirkepov"), ("filter_j", "none")):
             if key not in config.get("simulation_parameters", {}) and key not in config.get("static_parameters", {}):
                 static_config[key] = value
+    if spherical:
+        supplied = {**config.get("simulation_parameters", {}), **config.get("dynamic_parameters", {}),
+                    **config.get("static_parameters", {})}
+        for name, value in (("Ny", 1), ("Nz", 1)):
+            if name in supplied and supplied[name] != value:
+                raise ValueError("Spherical Cartoon requires Ny=Nz=1")
+            dynamic_config[name] = value
+        spacing = dynamic_config["x_wind"] / dynamic_config["Nx"]
+        for name, value in (("guard_cells", 4), ("x_bc", "constant"),
+                            ("y_bc", "periodic"), ("z_bc", "periodic"),
+                            ("particle_x_bc", "absorbing")):
+            if name not in supplied:
+                static_config[name] = value
+        # These are the coordinates of the first C sample, not spherical
+        # chart coordinates: all kernels continue to use Cartesian components.
+        for axis, lower, width in (("x", .5*spacing, dynamic_config["x_wind"]),
+                                    ("y", 0., spacing), ("z", 0., spacing)):
+            if axis + "_min" not in supplied:
+                dynamic_config[axis + "_min"] = lower
+                dynamic_config[axis + "_max"] = lower + width
+    print(f"Using boundary conditions: x: {static_config['x_bc']}, y: {static_config['y_bc']}, z: {static_config['z_bc']}\n")
     if dark_matter:
         if any(static_config[axis + "_bc"] not in ("periodic", "conducting") for axis in "xyz"):
             raise ValueError("dark_matter_yee supports periodic or conducting field boundaries")
@@ -692,7 +717,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     )
     particles = particles._replace(key=jax.random.PRNGKey(int(config.get("simulation_parameters", {}).get("seed", 0))))
     particles = shard_tiled_particles(particles, static_parameters)
-    if static_parameters.lapse_deleting:
+    if static_parameters.lapse_deleting and not static_parameters.puncture_charge_transfer:
         # Initial output and leapfrog histories must use the surviving ensemble.
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
     plotting_parameters = {
@@ -842,7 +867,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
 
     if dynamic_metric:
         from PyPIC3D.solvers.GR_yee.time_loop_dynamical_relativity import time_loop_dynamical_relativity
-        print("Using dynamic_metric BSSN-PIC solver (Gaussian units, c=1)")
+        print(f"Using {solver} BSSN-PIC solver (Gaussian units, c=1)")
         evolve_loop = time_loop_dynamical_relativity
     elif static_metric:
         print(f"Using static_metric solver with {static_parameters.metric} metric")
@@ -859,6 +884,8 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
 
     if static_config["current_calculation"] == "esirkepov":
         print("Using Esirkepov current calculation method")
+    elif static_config["current_deposition"] == "cartoon_esirkepov":
+        print("Using spherical shell Esirkepov current")
     elif static_config["current_deposition"] == "GR_direct":
         print(f"Using GR direct current calculation method with filter: {static_config['filter_j']}")
     elif static_config["current_calculation"] == "j_from_rhov":

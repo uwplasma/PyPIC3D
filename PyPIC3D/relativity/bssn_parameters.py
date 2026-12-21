@@ -23,6 +23,8 @@ class BSSNParameters(NamedTuple):
 
     state: object
     time: object
+    puncture_charge: object = 0.0
+    escaped_charge: object = 0.0
 
 
 BSSN_FACE_NAMES = ("xl_bc", "xr_bc", "yl_bc", "yr_bc", "zl_bc", "zr_bc")
@@ -138,23 +140,28 @@ def load_bssn_parameters_from_toml(config, static_parameters, dynamic_parameters
         static_parameters, dynamic_parameters,
         evolution_parameters=controls, time=time,
     )
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
     values = []
     for name, template in zip(state_names, parameters.state):
+        shape = template.shape[:-3] + (template.shape[-3] - 4, 1, 1) if spherical else template.shape
         path = metric_config.get(name, False)
         if path is False:
-            value = jnp.zeros(template.shape, dtype=jnp.float64)
+            value = jnp.zeros(shape, dtype=jnp.float64)
         elif isinstance(path, str):
             value = jnp.load(path, allow_pickle=False)
             if not hasattr(value, "dtype") or not jnp.issubdtype(value.dtype, jnp.number) or jnp.iscomplexobj(value):
                 raise ValueError(f"[metric] {name} must contain a real numeric array")
-            if value.shape != template.shape:
-                raise ValueError(f"[metric] {name} has shape {value.shape}; expected {template.shape} "
+            if value.shape != shape:
+                raise ValueError(f"[metric] {name} has shape {value.shape}; expected {shape} "
                                  "on global C nodes without guards")
             value = jnp.asarray(value, dtype=jnp.float64)
         else:
             raise ValueError(f"[metric] {name} must be an initialization filename or literal false")
         if not bool(jnp.all(jnp.isfinite(value))):
             raise ValueError(f"[metric] {name} must contain finite values")
+        if spherical:
+            from PyPIC3D.relativity.spherical_symmetry import compact_field
+            value = compact_field(value[..., :, 0, 0])
         values.append(value)
     state = BSSNVariables(*values)
 
@@ -180,8 +187,33 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
     The default flat state is not a matter constraint solve.
     """
     tile_counts = dynamic_parameters.grids.tiled_center_grid[0].shape[:3]
+    if static_parameters.solver == "dynamic_metric_axisymmetric":
+        raise NotImplementedError("Axisymmetric coupling follows the spherical validation gate")
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
     shape = tuple(count * width + (bc == 1) for count, width, bc in zip(
         tile_counts, static_parameters.tile_shape, static_parameters.boundary_conditions))
+    if spherical:
+        if static_parameters.field_mesh.size != 1 or tuple(tile_counts) != (1, 1, 1) or shape[1:] != (1, 1):
+            raise ValueError("Spherical Cartoon requires one device and Nx x 1 x 1 physical cells")
+        if static_parameters.shape_factor not in (1, 2):
+            raise ValueError("Spherical Cartoon supports linear or quadratic particle shapes")
+        if static_parameters.guard_cells != 4:
+            raise ValueError("Spherical Cartoon requires four PIC support guards")
+        if static_parameters.current_deposition not in ("direct", "GR_direct", "cartoon_esirkepov") or static_parameters.current_filter != "none":
+            raise ValueError("Cartoon requires unfiltered direct or cartoon_esirkepov current")
+        if static_parameters.boundary_conditions != (3, 0, 0):
+            raise ValueError("Spherical Cartoon uses constant outer x and periodic support y/z field codes")
+        if static_parameters.particle_boundary_conditions != (2, 0, 0):
+            raise ValueError("Spherical Cartoon requires an absorbing outer x particle boundary and periodic support codes")
+        if static_parameters.supergaussian_active or static_parameters.gr_work_energy_theorem:
+            raise ValueError("Cartoon currently excludes absorbers and Cartesian work-energy budgets")
+        shape = (shape[0] + 4, 1, 1)
+        first = tuple(float(axis[1]) for axis in dynamic_parameters.grids.center)
+        dx = float(dynamic_parameters.dx)
+        if any(abs(a - b) > 1.e-12 * dx for a, b in zip(first, (.5*dx, 0., 0.))):
+            raise ValueError("Spherical PIC C nodes must start at (dx/2, 0, 0)")
+        if any(abs(float(h) - dx) > 1.e-12 * dx for h in (dynamic_parameters.dy, dynamic_parameters.dz)):
+            raise ValueError("Cartoon support spacing must equal the radial spacing")
     spacings = (dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz)
     active_spacings = [float(spacing) for spacing, size in zip(spacings, shape) if size > 1]
     dx = active_spacings[0] if active_spacings else float(dynamic_parameters.dx)
@@ -199,6 +231,9 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
         evolution_parameters = BSSNEvolutionParameters(
             dx=dx, dt=dynamic_parameters.dt, zero_shift=1, gauge=0,
             x_min=origins[0], y_min=origins[1], z_min=origins[2])
+        if spherical:
+            evolution_parameters = evolution_parameters._replace(
+                x_min=-3.5*dx, y_min=-4*dx, z_min=-4*dx, xr_bc=1)
         evolution_parameters = evolution_parameters._replace(**overrides)
     if evolution_parameters.gauge == 2:
         from JAX_BSSN.evolution.time_evolve import compute_bssn_rhs_with_matter
@@ -246,6 +281,10 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
                                   jnp.zeros((3,) + shape))
         elif state.conformal_factor.shape != shape:
             raise ValueError("BSSN state must match the physical PIC center-node allocation")
+
+    if spherical:
+        from JAX_BSSN.cartoon.spherical_symmetry.reconstruction import validate_cartoon_grid
+        validate_cartoon_grid(state, evolution_parameters)
 
     static_parameters = static_parameters._replace(
         bssn_evolution_parameters=evolution_parameters)

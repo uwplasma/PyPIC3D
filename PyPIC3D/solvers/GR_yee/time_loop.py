@@ -25,6 +25,8 @@ def time_loop_static_metric(
     return_diagnostics=False,
     current_transform=None,
     *,
+    return_displacement=False,
+    shell_start=None,
     absorber=None,
     pair_injector=None,
     injection_key=None,
@@ -81,6 +83,9 @@ def time_loop_static_metric(
     D_n, B_n_minushalf, J_n_minushalf, rho, phi, external_fields, metric, previous_fields, overflow_previous = fields
     # unpack the fixed-metric field state
 
+    shell_method = static_parameters.current_deposition == "cartoon_esirkepov"
+    charge_start = particles if shell_start is None else shell_start
+    captured_charge, escaped_charge = 0., 0.
     particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
     # Remove particles already below the lapse threshold before gathering
     # forces, while retaining the current from the previous physical step.
@@ -108,6 +113,7 @@ def time_loop_static_metric(
     # particles share one tile frame and differencing their positions gives the
     # true displacement.
 
+    max_cell_displacement = jnp.array(0.)
     if particles.active.size:
         push_D, push_B = add_external_fields(D_n, B_n, external_fields)
         # Evolved and external fields have already been refreshed.
@@ -116,7 +122,32 @@ def time_loop_static_metric(
             static_parameters, dynamic_parameters,
         )
 
-        if static_parameters.current_deposition == "esirkepov":
+        if return_displacement or return_diagnostics:
+            # Measure the raw Cartesian trajectory: folding can hide a large
+            # transverse step even when the change in radius is small.
+            spacing = jnp.array((dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz))
+            displacement = jnp.where(particles_n.active[..., None],
+                                     jnp.abs(particles.x - particles_n.x) / spacing, 0.)
+            max_cell_displacement = jnp.max(displacement)
+
+        if static_parameters.solver == "dynamic_metric_spherical_sym":
+            from PyPIC3D.relativity.spherical_symmetry import fold_particles
+            # Both views carry the pushed momentum, but have different
+            # position frames. Rotate each before direct midpoint deposition.
+            particles, centered_particles = jax.lax.cond(
+                jnp.any(particles.active),
+                lambda pair: tuple(fold_particles(p) for p in pair),
+                lambda pair: pair, (particles, centered_particles))
+
+        if shell_method:
+            from PyPIC3D.relativity.spherical_symmetry import particle_boundary, shell_trajectory_current
+            bounded = particle_boundary(particles, static_parameters, dynamic_parameters)
+            survivors = lapse_deleting(bounded, metric, static_parameters, dynamic_parameters)
+            J_n_plushalf, captured_charge, escaped_charge = shell_trajectory_current(
+                charge_start, particles, bounded, survivors, species_config, J_n_minushalf,
+                static_parameters, dynamic_parameters)
+            centered_overflow = False
+        elif static_parameters.current_deposition == "esirkepov":
             # Endpoint deposition must precede wrapping and full-step migration.
             # Midpoint particles are only needed by direct deposition.
             centered_overflow = False
@@ -127,9 +158,12 @@ def time_loop_static_metric(
             J_n_plushalf = tuple(filter_gr_grid(
                 value, static_parameters, dynamic_parameters, tiled=True) for value in J_n_plushalf)
         else:
-            centered_particles, centered_overflow = refresh_tiled_particle_tiles(
-                centered_particles, static_parameters, dynamic_parameters,
-            )
+            if static_parameters.solver == "dynamic_metric_spherical_sym":
+                centered_overflow = False
+            else:
+                centered_particles, centered_overflow = refresh_tiled_particle_tiles(
+                    centered_particles, static_parameters, dynamic_parameters,
+                )
             J_n_plushalf = GR_direct_deposition(
                 centered_particles, species_config, J_n_minushalf,
                 metric, static_parameters, dynamic_parameters,
@@ -147,13 +181,21 @@ def time_loop_static_metric(
     if return_diagnostics:
         boundary_diagnostics = step_diagnostics(particles_n, particles, J_n_plushalf, species_config,
                                                 static_parameters, dynamic_parameters)
+        boundary_diagnostics = boundary_diagnostics._replace(
+            invalid_push=boundary_diagnostics.invalid_push | ~(max_cell_displacement <= 1. + 1.e-12))
     fullstep_overflow = False
-    if particles.active.size:
-        particles, fullstep_overflow = refresh_tiled_particle_tiles(
-            particles,
-            static_parameters,
-            dynamic_parameters,
-        )
+    if particles.active.size and shell_method:
+        particles = survivors
+    elif particles.active.size:
+        if static_parameters.solver == "dynamic_metric_spherical_sym":
+            from PyPIC3D.relativity.spherical_symmetry import particle_boundary
+            particles = particle_boundary(particles, static_parameters, dynamic_parameters)
+        else:
+            particles, fullstep_overflow = refresh_tiled_particle_tiles(
+                particles,
+                static_parameters,
+                dynamic_parameters,
+            )
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
         # The completed trajectory has deposited its current. Test the final
         # position in its owning tile before the next particle push.
@@ -165,7 +207,7 @@ def time_loop_static_metric(
         D_n, B_n, metric)
     # compute the covariant electric field from the updated displacement and magnetic fields
     H_n = compute_covariant_H(
-        D_n, B_n, metric)
+        D_n, B_n, metric, solver=static_parameters.solver)
     # compute the covariant magnetic field from the updated displacement and magnetic fields
 
     B_n_plushalf = update_B(E_n, B_n_minushalf, metric, static_parameters, dynamic_parameters, dynamic_parameters.dt, absorber=b_absorber)
@@ -178,7 +220,7 @@ def time_loop_static_metric(
     # update the densitized displacement field using the updated magnetic field and current
 
     H_n_plushalf = compute_covariant_H(
-        D_n_plushalf, B_n_plushalf, metric)
+        D_n_plushalf, B_n_plushalf, metric, solver=static_parameters.solver)
     # compute the covariant magnetic field from the updated displacement and magnetic fields
 
     D_n_plusone = update_D(D_n, H_n_plushalf, J_n_plushalf, metric, static_parameters, dynamic_parameters, dynamic_parameters.dt, absorber=d_absorber)
@@ -202,4 +244,8 @@ def time_loop_static_metric(
     # pack the fixed-metric field state
 
     result = (particles, fields, boundary_diagnostics) if return_diagnostics else (particles, fields)
+    if return_displacement:
+        result += (max_cell_displacement,)
+    if shell_start is not None:
+        result += ((captured_charge, escaped_charge),)
     return result + (injection_key, injection_counts) if pair_injector is not None else result

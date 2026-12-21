@@ -102,6 +102,10 @@ def bssn_to_tiles(values, static_parameters, *, boundary_conditions=None, extra_
 
 def tiles_to_bssn(values, static_parameters):
     """Gather owned C samples into a global array, retaining tensor indices."""
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+        g, nr = static_parameters.guard_cells, static_parameters.tile_shape[0]
+        return compact_field(values[..., 0, 0, 0, g:g+nr, g, g])
     counts = values.shape[-6:-3]
     tile_indices, local_indices = [], []
     for count, width, bc in zip(counts, static_parameters.tile_shape, static_parameters.boundary_conditions):
@@ -117,6 +121,9 @@ def tiles_to_bssn(values, static_parameters):
 
 def build_bssn_metric(state, static_parameters, dynamic_parameters):
     """Average conformal geometry to Yee sites before deriving physical tensors."""
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import build_metric
+        return build_metric(state, static_parameters, dynamic_parameters)
     def geometry_tiles(value):
         if state.conformal_factor.ndim == 6:
             from JAX_BSSN.parallel import refresh_tiled_field
@@ -210,7 +217,15 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
         if any(int(getattr(static_parameters.bssn_evolution_parameters, name)) != 0
                for name in ("xl_bc", "xr_bc", "yl_bc", "yr_bc", "zl_bc", "zr_bc")):
             raise ValueError("Matched GR filtering requires all six BSSN boundaries to be periodic")
-    if bssn.state.conformal_factor.ndim == 6:
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import prepare_state, fold_particles
+        state = prepare_state(bssn.state)
+        particles = fold_particles(particles)
+        if bool(jnp.any(species.update_x != species.update_x[:, :1])):
+            raise ValueError("Spherical position updates must enable all Cartesian directions together")
+        if any(bool(jnp.any(v != 0)) for v in fields[1]):
+            raise ValueError("Regular spherical Maxwell data require B=0 (no magnetic monopole)")
+    elif bssn.state.conformal_factor.ndim == 6:
         from JAX_BSSN.parallel import prepare_tiled_state
         state = prepare_tiled_state(bssn.state, static_parameters.bssn_evolution_parameters,
                                     bssn_tile_layout(static_parameters))
@@ -218,6 +233,11 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
         state = enforce_algebraic_constraints(bssn.state)
     dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(state=state))
     metric = build_bssn_metric(state, static_parameters, dynamic_parameters)
+    initial_particles = particles
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import particle_boundary
+        particles = particle_boundary(particles, static_parameters, dynamic_parameters)
+    bounded = particles
     particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
     # Initial sources and the backward momentum seed use only retained matter.
     D, B, _, rho, phi, external, _, _, overflow = fields
@@ -231,8 +251,20 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
     native_parameters = dynamic_parameters._replace(dt=h)
     zero = tuple(jnp.zeros_like(value) for value in D)
     current = zero
+    history_deposition = GR_direct_deposition
+    if static_parameters.current_deposition == "cartoon_esirkepov":
+        from PyPIC3D.relativity.spherical_symmetry import shell_trajectory_current, shell_history_current
+        history_deposition = shell_history_current
+        # Input D carries the original charge. Apply startup transfers once,
+        # before seeding a common-time field and its preceding history.
+        capture_J, captured, escaped = shell_trajectory_current(
+            initial_particles, initial_particles, bounded, particles, species, zero, static_parameters, native_parameters)
+        D = tuple(value - 4*jnp.pi*h*j for value, j in zip(D, capture_J))
+        bssn = dynamic_parameters.bssn_parameters
+        dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(
+            puncture_charge=bssn.puncture_charge+captured, escaped_charge=bssn.escaped_charge+escaped))
     if particles.active.size:
-        current = GR_direct_deposition(particles, species, zero, metric,
+        current = history_deposition(particles, species, zero, metric,
                                       static_parameters, native_parameters)
         push_D, push_B = add_external_fields(D, B, external)
         particles, _ = hybrid_boris_geodesic_push(
@@ -240,7 +272,7 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
             native_parameters._replace(dt=-h / 2), advance_positions=False)
 
     E = compute_covariant_E(D, B, metric)
-    H = compute_covariant_H(D, B, metric)
+    H = compute_covariant_H(D, B, metric, solver=static_parameters.solver)
     previous_D = update_D(D, H, current, metric, static_parameters, native_parameters, -h, absorber=da)
     staggered_B = update_B(E, B, metric, static_parameters, native_parameters, -h / 2, absorber=ba)
     previous_B = update_B(E, B, metric, static_parameters, native_parameters, -1.5 * h, absorber=ba)
@@ -278,12 +310,16 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
         # Supplied midpoint momenta predate the metric switch and may contain
         # particles removed by its new lapse or by an earlier boundary event.
     zero = tuple(jnp.zeros_like(value) for value in D)
+    history_deposition = GR_direct_deposition
+    if static_parameters.current_deposition == "cartoon_esirkepov":
+        from PyPIC3D.relativity.spherical_symmetry import shell_history_current
+        history_deposition = shell_history_current
     generators = []
     for metric in (old_metric, new_metric):
         source = zero
         pushed_u = common_particles.u
         if particles.active.size:
-            source = GR_direct_deposition(common_particles, species, zero, metric,
+            source = history_deposition(common_particles, species, zero, metric,
                                          static_parameters, native_parameters)
             push_D, push_B = add_external_fields(D, common_B, external)
             pushed, _ = hybrid_boris_geodesic_push(
@@ -291,7 +327,7 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
                 static_parameters, native_parameters, advance_positions=False)
             pushed_u = pushed.u
         E = compute_covariant_E(D, common_B, metric)
-        H = compute_covariant_H(D, common_B, metric)
+        H = compute_covariant_H(D, common_B, metric, solver=static_parameters.solver)
         next_D = update_D(D, H, source, metric, static_parameters, native_parameters, h, absorber=da)
         next_B = update_B(E, common_B, metric, static_parameters, native_parameters, h, absorber=ba)
         generators.append((next_D, next_B, source, pushed_u))

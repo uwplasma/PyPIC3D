@@ -1,6 +1,8 @@
+from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS, GR_METRIC_SOLVERS, CARTOON_SOLVERS
 # Christopher Woolford July 2024
 # 3D PIC code in Python using the JAX library
 
+import math
 import time
 
 import jax
@@ -11,6 +13,7 @@ from PyPIC3D.diagnostics.simulation_output import (
     open_simulation_output,
     write_simulation_output,
     write_scalar_diagnostics,
+    write_data,
     write_work_energy_tracker,
     simulation_energy_components,
     print_energy,
@@ -55,7 +58,8 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
     Nt = static_parameters.Nt
     output_dir = static_parameters.output_dir
     static_metric = static_parameters.solver == "static_metric"
-    dynamic_metric = static_parameters.solver == "dynamic_metric"
+    dynamic_metric = static_parameters.solver in DYNAMIC_METRIC_SOLVERS
+    cartoon = static_parameters.solver in CARTOON_SOLVERS
     gr_metric = static_metric or dynamic_metric
     work_energy_theorem = dynamic_metric and static_parameters.gr_work_energy_theorem
 
@@ -76,6 +80,8 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
         injection = {} if pair_injector is None else dict(
             pair_injector=pair_injector, injection_key=key, step=step,
             injection_interval_steps=injection_interval_steps)
+        if cartoon:
+            injection["return_diagnostics"] = True
         return loop(
             particles,
             species_config,
@@ -95,7 +101,7 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
     matched_gr = gr_metric and static_parameters.current_filter != "none"
     # A common-time final snapshot is needed when the work-energy budget writes its
     # endpoint at t = Nt, and for filtered GR qualification.
-    final_endpoint = work_energy_theorem or matched_gr
+    final_endpoint = work_energy_theorem or matched_gr or cartoon
     with open_simulation_output(static_parameters, dynamic_parameters, plotting_parameters) as writers:
         iterations = Nt + int(final_endpoint)
         for t in tqdm(range(iterations), disable=jax.process_index() != 0):
@@ -117,7 +123,23 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                 t,
             )
             if dynamic_metric:
-                particles, fields, dynamic_parameters = result
+                particles, fields, dynamic_parameters = result[:3]
+                if cartoon:
+                    diagnostics = result[3]
+                    displacement = float(diagnostics["max_cell_displacement"])
+                    if not displacement <= 1. + 1.e-12:
+                        raise RuntimeError(f"Cartoon particle exceeded one cell at step {t+1}: {displacement}")
+                    time = dynamic_parameters.bssn_parameters.time
+                    write_data(f"{output_dir}/data/max_cell_displacement.txt", time, displacement)
+                    # The two PIC intervals have separate endpoint charges. Check
+                    # both before taking maxima so a NaN cannot disappear in max().
+                    for key, filename in (("continuity", "continuity_max"),
+                                          ("shell_charge_error", "shell_charge_error_max")):
+                        if key in diagnostics:
+                            values = tuple(float(v) for v in diagnostics[key])
+                            if not all(math.isfinite(v) for v in values):
+                                raise RuntimeError(f"Nonfinite {key} at step {t+1}: {values}")
+                            write_data(f"{output_dir}/data/{filename}.txt", time, max(values))
             elif pair_injector is None:
                 particles, fields = result
             else:
@@ -186,7 +208,7 @@ def main():
     ) = block_until_ready(run_PyPIC3D(toml_file))
     end = time.time()
 
-    if static_parameters.solver not in ("static_metric", "dynamic_metric"):
+    if static_parameters.solver not in GR_METRIC_SOLVERS:
         energies = simulation_energy_components(particles, species_config, fields,
                                                 static_parameters, dynamic_parameters)
         print_energy("Final", energies, dark_matter=static_parameters.solver == "dark_matter_yee")

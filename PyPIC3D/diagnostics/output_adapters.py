@@ -1,3 +1,5 @@
+
+from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
 from typing import NamedTuple
 
 import jax
@@ -163,7 +165,7 @@ def build_field_output_map(
     requested.
     """
 
-    dynamic_metric = getattr(static_parameters, "solver", None) == "dynamic_metric"
+    dynamic_metric = getattr(static_parameters, "solver", None) in DYNAMIC_METRIC_SOLVERS
     if getattr(static_parameters, "solver", None) == "static_metric":
         fields = physical_fields(fields)
     E, B, J, rho, *_rest = fields
@@ -180,6 +182,15 @@ def build_field_output_map(
 
         state = dynamic_parameters.bssn_parameters.state
         transfer = crop_bssn_halos if state.conformal_factor.ndim == 6 else bssn_to_tiles
+        if static_parameters.solver == "dynamic_metric_spherical_sym":
+            from PyPIC3D.relativity.spherical_symmetry import reconstruct_field
+            axes = tuple(axis[0, 0, 0] for axis in dynamic_parameters.grids.tiled_center_grid)
+            x, y, z = axes[0][:, None, None], axes[1][None, :, None], axes[2][None, None, :]
+            state = state._replace(**{
+                name: reconstruct_field(getattr(state, name), x, y, z, dynamic_parameters.dx,
+                                        1. if name in ("conformal_factor", "lapse", "conformal_metric") else 0.)
+                for name in state._fields})
+            transfer = lambda value, static: value[None, None, None]
         for name in ("conformal_factor", "trace_K", "lapse"):
             field_map[name] = transfer(getattr(state, name), static_parameters)
         for name in ("conformal_connection", "shift"):
@@ -217,17 +228,22 @@ def build_field_output_map(
             particles = particles._replace(u=particle_three_velocity(
                 particles, fields[6].center, static_parameters, dynamic_parameters))
         velocity_template = J[0]
-        field_map["fluid_velocity"] = tuple(
-            compute_velocity_field(
-                particles,
-                velocity_template,
-                direction,
-                static_parameters,
-                dynamic_parameters,
-                species_config=species_config,
+        if static_parameters.solver == "dynamic_metric_spherical_sym":
+            from PyPIC3D.relativity.spherical_symmetry import fluid_velocity
+            field_map["fluid_velocity"] = fluid_velocity(
+                particles, species_config, velocity_template, static_parameters, dynamic_parameters)
+        else:
+            field_map["fluid_velocity"] = tuple(
+                compute_velocity_field(
+                    particles,
+                    velocity_template,
+                    direction,
+                    static_parameters,
+                    dynamic_parameters,
+                    species_config=species_config,
+                )
+                for direction in range(3)
             )
-            for direction in range(3)
-        )
 
     return field_map
 

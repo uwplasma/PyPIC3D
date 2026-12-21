@@ -1,9 +1,12 @@
 """Simulation snapshots, scalar diagnostics, and output writer lifetime."""
 
+from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
+
 from contextlib import contextmanager
 import os
 
 import jax
+import jax.numpy as jnp
 
 from PyPIC3D.diagnostics.async_writer import (
     create_async_tiled_openpmd_field_writer,
@@ -59,12 +62,29 @@ def write_work_energy_tracker(tracker, output_dir):
 def write_scalar_diagnostics(particles, species, fields, static, dynamic, step, initial_energy):
     """Write the active solver's scalar diagnostics at the driver's output cadence."""
     output_dir = static.output_dir
-    if static.solver == "dynamic_metric":
+    if static.solver in DYNAMIC_METRIC_SOLVERS:
         from PyPIC3D.diagnostics.static_metric import bssn_constraint_norms
 
         norms = bssn_constraint_norms(particles, species, fields, static, dynamic)
         for name, value in norms.items():
             write_data(f"{output_dir}/data/{name}.txt", dynamic.bssn_parameters.time, value)
+        if static.solver == "dynamic_metric_spherical_sym":
+            from PyPIC3D.diagnostics.static_metric import electromagnetic_constraints
+            gauss, divB = electromagnetic_constraints(particles, species, fields, static, dynamic)
+            g = static.guard_cells
+            for name, residual in (("gauss", gauss), ("divB", divB)):
+                value = jnp.max(jnp.abs(residual[..., g:-g, g:-g, g:-g]))
+                write_data(f"{output_dir}/data/{name}_max.txt", dynamic.bssn_parameters.time, value)
+            if static.current_deposition == "cartoon_esirkepov":
+                # Live charge includes the full shell, even if its shape overlaps
+                # the outer face. Only actual escapes enter the escape counter.
+                bssn = dynamic.bssn_parameters
+                counts = jnp.sum(particles.active, axis=(0, 1, 2, 4))
+                live_charge = jnp.sum(counts * species.charge * species.weight)
+                for name, value in (("active_count", jnp.sum(counts)), ("active_charge", live_charge),
+                                    ("puncture_charge", bssn.puncture_charge),
+                                    ("escaped_charge", bssn.escaped_charge)):
+                    write_data(f"{output_dir}/data/{name}.txt", bssn.time, value)
         if static.gr_work_energy_theorem and 0 < step < static.Nt:
             write_work_energy_tracker(dynamic.work_energy_tracker, output_dir)
     elif static.solver != "static_metric":
@@ -143,7 +163,7 @@ def write_simulation_output(particles, species_config, fields, static_parameters
     """Submit particle and field snapshots without gathering global arrays."""
     field_writer, particle_writer = writers
     particle_species_names = plotting_parameters.get("particle_species_names")
-    dynamic_metric = static_parameters.solver == "dynamic_metric"
+    dynamic_metric = static_parameters.solver in DYNAMIC_METRIC_SOLVERS
     gr_metric = dynamic_metric or static_parameters.solver == "static_metric"
 
     if plotting_parameters["plot_openpmd_particles"]:

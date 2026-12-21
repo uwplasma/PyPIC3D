@@ -127,6 +127,9 @@ def compute_particle_energy_momentum(
         rho = jnp.zeros_like(template)
         return rho, jnp.zeros((3,) + rho.shape, rho.dtype), jnp.zeros((3, 3) + rho.shape, rho.dtype)
 
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import particle_sources
+        return particle_sources(particles, species_config, metric, static_parameters, dynamic_parameters)
     g = int(static_parameters.guard_cells)
     tile_shape = tuple(int(width) for width in static_parameters.tile_shape)
     local_shape = tuple(width + 2 * g for width in tile_shape)

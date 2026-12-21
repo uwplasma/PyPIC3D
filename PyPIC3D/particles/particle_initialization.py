@@ -227,6 +227,12 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
     kb = dynamic_parameters.kb
     # get the simulation domain dimensions, grid sizes, spatial resolution, and thermal scalar values
     (x_min, x_max), (y_min, y_max), (z_min, z_max) = grid_domain_bounds(dynamic_parameters)
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    if spherical:
+        # Sample shell representatives on the positive reference ray. The
+        # first C node lies half a cell above the physical reflecting origin.
+        x_min, x_max = 0., Nx*dx
+        y_min = y_max = z_min = z_max = 0.
     # get the physical domain boundaries from the grid geometry
 
     i = 0
@@ -332,6 +338,10 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
                 jnp.sum(vx**2) + jnp.sum(vy**2) + jnp.sum(vz**2)
             )
 
+        if spherical:
+            weight = 1.
+            if "number_density" in config[toml_key] and "weight" not in config[toml_key]:
+                raise ValueError("Spherical particles need explicit shell weight; Cartesian number_density initialization is unsupported")
         if "weight" in config[toml_key]:
             weight = config[toml_key]["weight"]
         elif "number_density" in config[toml_key]:
