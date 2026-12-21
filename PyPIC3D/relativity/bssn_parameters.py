@@ -188,8 +188,6 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
     The default flat state is not a matter constraint solve.
     """
     tile_counts = dynamic_parameters.grids.tiled_center_grid[0].shape[:3]
-    if static_parameters.solver == "dynamic_metric_axisymmetric":
-        raise NotImplementedError("Axisymmetric coupling follows the spherical validation gate")
     spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
     shape = tuple(count * width + (bc == 1) for count, width, bc in zip(
         tile_counts, static_parameters.tile_shape, static_parameters.boundary_conditions))
@@ -289,4 +287,7 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
 
     static_parameters = static_parameters._replace(
         bssn_evolution_parameters=evolution_parameters)
-    return static_parameters, BSSNParameters(state, jnp.asarray(time))
+    zero_charge = jnp.zeros((), dtype=state.lapse.dtype)
+    return static_parameters, BSSNParameters(state, jnp.asarray(time),
+                                              puncture_charge=zero_charge, escaped_charge=zero_charge,
+                                              lapse_deleted_charge=zero_charge)

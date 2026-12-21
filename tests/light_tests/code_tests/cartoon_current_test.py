@@ -95,8 +95,7 @@ class CartoonCurrentTests(unittest.TestCase):
                 assert J[0][0,0,0,3,4,4] == 0.
                 defect = shell_continuity_error(old, end, J, species, static, dynamic, after)
                 native = jnp.max(jnp.abs(continuity_residual(old, end, J, species, static, dynamic, after_dynamic=after)[ray]))
-                print(f"shape={shape} q={q} integrated shell defect={float(defect):.3e} native max={float(native):.6g}")
-                assert defect < 5.e-15 and jnp.isfinite(native)
+                assert defect < 5.e-15 and jnp.isfinite(native), (shape, q, defect, native)
                 empty = end._replace(active=jnp.zeros_like(end.active))
                 density = charge_density(empty, species, zero[0], static, after)[ray]
                 volume = (4*jnp.pi/3)*jnp.diff(jnp.arange(25,dtype=jnp.float64)**3)*dynamic.dx**3

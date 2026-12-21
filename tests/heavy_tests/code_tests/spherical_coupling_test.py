@@ -44,7 +44,7 @@ class SphericalCouplingTests(unittest.TestCase):
         assert all(jnp.all(component == 0.) for component in fields[1])
 
     def test_neutral_lapse_deletion_at_startup_and_updated_geometry(self):
-        from PyPIC3D.relativity.spherical_symmetry import compact_field, absorption_diagnostics
+        from PyPIC3D.relativity.spherical_symmetry import compact_field, shell_integrals
         static, dynamic = spherical_state()
         static = static._replace(lapse_deleting=True)
         r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
@@ -71,8 +71,10 @@ class SphericalCouplingTests(unittest.TestCase):
         for _ in range(2):
             particles, fields, dynamic = step(particles, fields, dynamic)
             assert jnp.array_equal(particles.active.ravel(), jnp.array([False, False, True]))
-            budget = absorption_diagnostics(particles, species, static, dynamic)
-            assert jnp.isclose(budget["retained_rest_mass"], 1.e-6, rtol=1.e-12, atol=0.)
+            mass = particles.active * (species.mass*species.weight)[:, None]
+            retained = shell_integrals(particles.x[..., 0].ravel(), mass.ravel(),
+                                       static.tile_shape[0], dynamic.dx, static.shape_factor)
+            assert jnp.isclose(jnp.sum(retained), 1.e-6, rtol=1.e-12, atol=0.)
             assert all(jnp.all(v == 0.) for v in fields[0])
             assert all(jnp.all(jnp.isfinite(v)) for v in jax.tree.leaves((particles, fields, dynamic)))
 

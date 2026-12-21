@@ -301,37 +301,34 @@ def particle_sources(particles, species, metric, static, dynamic):
     Gamma = covariant_lorentz_factor(u, geometry.gamma_inv)
     mass = jnp.broadcast_to((species.mass * species.weight)[:, None], particles.active.shape[-2:]).reshape(-1)
     mass = jnp.where(particles.active.reshape(-1), mass, 0.)
-    values = jnp.stack((mass*Gamma, mass*u[:, 0], mass*u[:, 0]**2/Gamma,
-                        mass*(u[:, 1]**2 + u[:, 2]**2)/(2*Gamma)))
-    profiles = jnp.stack(tuple(deposit_profile(x[:, 0], values[i], static.tile_shape[0], dynamic.dx,
-                               static.shape_factor, parity=-1. if i == 1 else 1.) for i in range(4)))
-    g, nr = static.guard_cells, static.tile_shape[0]
-    profiles = profiles / metric.center.sqrt_gamma[0, 0, 0, g:g+nr, g, g]
-    zero = jnp.zeros_like(profiles[0])
-    momentum = jnp.stack((profiles[1], zero, zero))
-    stress = jnp.stack((jnp.stack((profiles[2], zero, zero)),
-                        jnp.stack((zero, profiles[3], zero)), jnp.stack((zero, zero, profiles[3]))))
-    return compact_field(profiles[0]), compact_field(momentum), compact_field(stress)
+    # Only radial momentum changes sign across the origin.
+    nr, dx, order = static.tile_shape[0], dynamic.dx, static.shape_factor
+    g = static.guard_cells
+    volume_factor = metric.center.sqrt_gamma[0, 0, 0, g:g+nr, g, g]
+    even = jnp.stack((mass*Gamma, mass*u[:, 0]**2/Gamma,
+                      mass*(u[:, 1]**2 + u[:, 2]**2)/(2*Gamma)))
+    rho, Srr, Stt = deposit_profile(x[:, 0], even, nr, dx, order) / volume_factor
+    Sr = deposit_profile(x[:, 0], mass*u[:, 0], nr, dx, order, parity=-1.) / volume_factor
+
+    zero = jnp.zeros_like(rho)
+    momentum = jnp.stack((Sr, zero, zero))
+    stress = jnp.stack((jnp.stack((Srr, zero, zero)),
+                        jnp.stack((zero, Stt, zero)), jnp.stack((zero, zero, Stt))))
+    return compact_field(rho), compact_field(momentum), compact_field(stress)
 
 
-def gravity_rhs(state, parameters, rho, momentum, stress):
+def reconstruct_sources(state, parameters, *profiles):
+    """Reconstruct the same Cartesian support for evolution and constraint checks."""
     support = reconstruct_cartoon_support(state, parameters)
     # Interpolating components independently loses determinant and trace constraints.
     support = enforce_algebraic_constraints(support)
     x = (jnp.arange(state.lapse.shape[0]) - 3.5)[:, None, None] * parameters.dx
     transverse = (jnp.arange(9) - 4) * parameters.dx
     y, z = transverse[None, :, None], transverse[None, None, :]
-    sources = tuple(reconstruct_field(v, x, y, z, parameters.dx) for v in (rho, momentum, stress))
+    sources = tuple(reconstruct_field(v, x, y, z, parameters.dx) for v in profiles)
+    return support, sources
+
+
+def gravity_rhs(state, parameters, rho, momentum, stress):
+    support, sources = reconstruct_sources(state, parameters, rho, momentum, stress)
     return project_cartoon_rhs(compute_bssn_rhs_with_matter(support, parameters, *sources))
-
-
-def absorption_diagnostics(particles, species, static, dynamic):
-    """Integrate active shell weights over the physical deposition cells."""
-    x = jnp.where(particles.active, particles.x[..., 0], 0.)
-    nodes, shares = radial_shape_stencil(x, dynamic.dx, static.shape_factor)
-    overlap = jnp.sum(jnp.where((nodes >= 0) & (nodes < static.tile_shape[0]), shares, 0.), axis=0)
-    retained = particles.active * overlap
-    mass = (species.mass*species.weight)[:, None]
-    charge = (species.charge*species.weight)[:, None]
-    return dict(active_count=jnp.sum(particles.active),
-                retained_rest_mass=jnp.sum(retained*mass), retained_charge=jnp.sum(retained*charge))

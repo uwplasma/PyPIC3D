@@ -4,8 +4,8 @@ import jax
 import jax.numpy as jnp
 
 
-DYNAMIC_METRIC_SOLVERS = ("dynamic_metric", "dynamic_metric_spherical_sym", "dynamic_metric_axisymmetric")
-CARTOON_SOLVERS = DYNAMIC_METRIC_SOLVERS[1:]
+CARTOON_SOLVERS = ("dynamic_metric_spherical_sym",)
+DYNAMIC_METRIC_SOLVERS = ("dynamic_metric",) + CARTOON_SOLVERS
 GR_METRIC_SOLVERS = ("static_metric",) + DYNAMIC_METRIC_SOLVERS
 
 

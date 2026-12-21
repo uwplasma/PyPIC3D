@@ -72,15 +72,9 @@ def bssn_constraint_norms(particles, species, fields, static, dynamic, *, source
         return tiled_constraint_norms(bssn.state, static.bssn_evolution_parameters,
                                       bssn_tile_layout(static), rho=rho, momentum=momentum)
     if static.solver == "dynamic_metric_spherical_sym":
-        from JAX_BSSN.cartoon.spherical_symmetry.reconstruction import reconstruct_cartoon_support
-        from JAX_BSSN.evolution.time_evolve import enforce_algebraic_constraints
-        from PyPIC3D.relativity.spherical_symmetry import reconstruct_field
+        from PyPIC3D.relativity.spherical_symmetry import reconstruct_sources
         params = static.bssn_evolution_parameters
-        x = (jnp.arange(bssn.state.lapse.shape[0]) - 3.5)[:, None, None] * params.dx
-        t = (jnp.arange(9) - 4) * params.dx
-        rho, momentum = tuple(reconstruct_field(v, x, t[None, :, None], t[None, None, :], params.dx)
-                              for v in (rho, momentum))
-        support = enforce_algebraic_constraints(reconstruct_cartoon_support(bssn.state, params))
+        support, (rho, momentum) = reconstruct_sources(bssn.state, params, rho, momentum)
         violations = compute_all_constraints_with_matter(support, params, rho, momentum)
         violations = jax.tree.map(lambda v: v[..., 4:, 4:5, 4:5], violations)
         return compute_constraint_norms(violations)

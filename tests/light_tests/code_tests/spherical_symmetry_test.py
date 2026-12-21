@@ -53,6 +53,27 @@ class SphericalSymmetryTests(unittest.TestCase):
                                 angular, rtol=1.e-13, atol=1.e-14))
         assert bool(jnp.allclose(eager.u[-1], u[-1], atol=1.e-14))
 
+    def test_grouped_shell_moments_match_independent_deposits(self):
+        static, dynamic = spherical_state()
+        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        r = jnp.array([.01, .75, 2.39, .5])
+        x = jnp.stack((r, 0.*r, 0.*r), axis=-1).reshape(1,1,1,1,4,3)
+        u = jnp.array([.3, .4, -.2])
+        p = TiledParticles(x, jnp.broadcast_to(u, x.shape), (x[..., 0] != .5))
+        species = SpeciesConfig(jnp.zeros(1), jnp.array([2.]), jnp.array([.25]), jnp.ones((1,3), bool))
+        mass = .5*p.active.ravel()
+        Gamma = jnp.sqrt(1. + u @ u)
+        for order in (1, 2):
+            rho, momentum, stress = particle_sources(p, species, metric, static._replace(shape_factor=order), dynamic)
+            for component, weight, parity in ((rho, Gamma, 1.), (momentum[0], u[0], -1.),
+                                               (stress[0,0], u[0]**2/Gamma, 1.),
+                                               (stress[1,1], (u[1]**2 + u[2]**2)/(2*Gamma), 1.)):
+                expected = deposit_profile(r, mass*weight, 24, dynamic.dx, order, parity=parity)
+                assert jnp.allclose(component[4:,0,0], expected, rtol=1.e-12, atol=1.e-13)
+            assert jnp.array_equal(stress[2,2], stress[1,1])
+            assert jnp.all(momentum[1:] == 0.)
+            assert jnp.all(stress[jnp.triu_indices(3, 1)] == 0.)
+
     def test_shell_proper_volume_occurs_once(self):
         static, dynamic = spherical_state()
         state = dynamic.bssn_parameters.state

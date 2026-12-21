@@ -377,10 +377,6 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
 
         kinetic_energy = 0.5 * weight * mass * jnp.sum(vx**2 + vy**2 + vz**2)
         # calculate the total kinetic energy of the particle species
-        pf = _plasma_frequency(N_per_cell, charge, mass, weight, dynamic_parameters)
-        dl = _debye_length(N_per_cell, charge, T, weight, dynamic_parameters)
-        # calculate the plasma frequency and Debye length for the particle species
-
         print(f"Number of particles: {N_particles}")
         print(f"Number of particles per cell: {N_per_cell}")
         print(f"x, y, z boundary conditions: {x_bc}, {y_bc}, {z_bc}")
@@ -390,9 +386,13 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
         print(f"Thermal Velocity: {vth}")
         if getattr(dynamic_parameters, "bssn_parameters", None) is None:
             print(f"Particle Kinetic Energy: {kinetic_energy}")
-        print(f"Particle Species Plasma Frequency: {pf}")
-        print(f"Time Steps Per Plasma Period: {(1 / (dt * pf))}")
-        print(f"Particle Species Debye Length: {dl}")
+        # A shell weight is integrated over solid angle, not a Cartesian cell density.
+        if not spherical:
+            pf = _plasma_frequency(N_per_cell, charge, mass, weight, dynamic_parameters)
+            dl = _debye_length(N_per_cell, charge, T, weight, dynamic_parameters)
+            print(f"Particle Species Plasma Frequency: {pf}")
+            print(f"Time Steps Per Plasma Period: {(1 / (dt * pf))}")
+            print(f"Particle Species Debye Length: {dl}")
         print(f"Particle Weight: {weight}")
         print(f"Particle Species Scaled Charge: {charge * weight}")
         print(f"Particle Species Scaled Mass: {mass * weight}")
