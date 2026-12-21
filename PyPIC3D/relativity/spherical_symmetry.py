@@ -41,10 +41,16 @@ def fold_particles(particles):
         u=jnp.where(particles.active[..., None], u, particles.u))
 
 
+def finite_shells(particles):
+    """A failed orbit must stay visible, even below the lapse cutoff."""
+    return jnp.all(jnp.isfinite(particles.x) & jnp.isfinite(particles.u), axis=-1)
+
+
 def particle_boundary(particles, static, dynamic):
     """Absorb shells that leave the outer radial face after folding."""
     radius_max = static.tile_shape[0] * dynamic.dx
-    return particles._replace(active=particles.active & (particles.x[..., 0] <= radius_max))
+    escaped = finite_shells(particles) & (particles.x[..., 0] > radius_max)
+    return particles._replace(active=particles.active & ~escaped)
 
 
 def prepare_state(state):
@@ -244,8 +250,9 @@ def shell_trajectory_current(start, pushed, bounded, end, species, template, sta
     """
     nr = static.tile_shape[0]
     charge = jnp.broadcast_to((species.charge*species.weight)[:, None], start.active.shape)
-    escaped = start.active & (pushed.x[..., 0] > nr*dynamic.dx) & ~bounded.active
-    captured = start.active & ~end.active & ~escaped
+    lost = start.active & finite_shells(pushed) & ~end.active
+    escaped = lost & (pushed.x[..., 0] > nr*dynamic.dx) & ~bounded.active
+    captured = lost & ~escaped
     old_r = jnp.where(start.active, start.x[..., 0], 0.)
     new_r = jnp.where(start.active, pushed.x[..., 0], 0.)
     new_active = start.active & ~escaped

@@ -131,7 +131,10 @@ def time_loop_static_metric(
             max_cell_displacement = jnp.max(displacement)
 
         if static_parameters.solver == "dynamic_metric_spherical_sym":
-            from PyPIC3D.relativity.spherical_symmetry import fold_particles
+            from PyPIC3D.relativity.spherical_symmetry import finite_shells, fold_particles
+            if return_displacement or return_diagnostics:
+                invalid = jnp.any(particles_n.active & ~finite_shells(particles))
+                max_cell_displacement = jnp.where(invalid, jnp.nan, max_cell_displacement)
             # Both views carry the pushed momentum, but have different
             # position frames. Rotate each before direct midpoint deposition.
             particles, centered_particles = jax.lax.cond(

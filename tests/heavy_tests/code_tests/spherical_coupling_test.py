@@ -243,6 +243,37 @@ class SphericalCouplingTests(unittest.TestCase):
             assert dynamic.bssn_parameters.state.lapse.shape == (28, 1, 1)
             assert bool(jnp.isclose(dynamic.grids.center[0][1], .05, atol=1.e-14))
 
+    def test_shell_endpoints_with_and_without_diagnostics(self):
+        from unittest.mock import patch
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+        from PyPIC3D.solvers.GR_yee import time_loop
+
+        static, dynamic = spherical_state()
+        static = static._replace(lapse_deleting=True, metric_backreaction=False)
+        r = (jnp.arange(24) + .5)*dynamic.dx
+        bssn = dynamic.bssn_parameters
+        state = bssn.state._replace(lapse=compact_field(.06 + .2*r**2))
+        dynamic = dynamic._replace(bssn_parameters=bssn._replace(state=state))
+        zero = empty_tiled_vector(static, dynamic)
+        x = jnp.zeros((1,1,1,1,4,3)).at[..., 0].set(jnp.array([.48, 2.38, .75, .75]))
+        p = TiledParticles(x, jnp.zeros_like(x), jnp.array([True, True, True, False]).reshape(x.shape[:-1]))
+        species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.array([.5]), jnp.ones((1,3), bool))
+        fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
+        p, fields, d = initialize_dynamical_relativity(p, species, fields, static, dynamic)
+        frozen = fields[:7] + (fields[7][:2], fields[8])
+        # One lapse loss, one escape, one invalid momentum and one padded lane.
+        end = p._replace(x=x.at[..., 0].set(jnp.array([.42, 2.42, .75, jnp.nan])),
+                         u=p.u.at[..., 2, 0].set(jnp.inf))
+        with patch.object(time_loop, "hybrid_boris_geodesic_push", return_value=(end, p)):
+            for method in ("GR_direct", "cartoon_esirkepov"):
+                for report in (False, True):
+                    result = time_loop_static_metric(p, species, frozen, static._replace(current_deposition=method),
+                                                     d, shell_start=p, return_displacement=report)
+                    assert jnp.array_equal(result[0].active.ravel(), jnp.array([False, False, True, False]))
+                    assert result[-1] == (0., .5, .5)
+                    if report:
+                        assert jnp.isnan(result[2])
+
     def test_direct_startup_counts_early_lapse_deletion_once(self):
         from PyPIC3D.initialization import initialize_simulation
 

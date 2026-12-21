@@ -127,7 +127,9 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                 if cartoon:
                     diagnostics = result[3]
                     displacement = float(diagnostics["max_cell_displacement"])
-                    if not displacement <= 1. + 1.e-12:
+                    if not math.isfinite(displacement):
+                        raise RuntimeError(f"Nonfinite Cartoon particle push at step {t+1}")
+                    if displacement > 1. + 1.e-12:
                         raise RuntimeError(f"Cartoon particle exceeded one cell at step {t+1}: {displacement}")
                     time = dynamic_parameters.bssn_parameters.time
                     write_data(f"{output_dir}/data/max_cell_displacement.txt", time, displacement)

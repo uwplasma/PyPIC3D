@@ -14,6 +14,33 @@ from PyPIC3D.relativity.spherical_symmetry import (
 
 
 class SphericalParticleBoundaryTests(unittest.TestCase):
+    def test_failed_orbits_stay_active_and_padding_is_ignored(self):
+        from PyPIC3D.relativity.spherical_symmetry import shell_trajectory_current
+        from tests.kernel_fixtures import empty_tiled_vector
+
+        static, dynamic = spherical_state()
+        static = static._replace(lapse_deleting=True, lapse_threshold=1.1,
+                                 current_deposition="cartoon_esirkepov", puncture_charge_transfer=True)
+        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        zero = empty_tiled_vector(static, dynamic)
+        species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
+        x = jnp.zeros((1,1,1,1,4,3)).at[..., 0].set(.35)
+        active = jnp.array([True, True, True, False]).reshape(x.shape[:-1])
+        old = TiledParticles(x, jnp.zeros_like(x), active)
+        pushed = old._replace(x=x.at[..., 0].set(jnp.array([jnp.nan, jnp.inf, .35, jnp.nan])),
+                              u=old.u.at[..., 2, 0].set(jnp.inf))
+
+        def losses(p):
+            bounded = particle_boundary(p, static, dynamic)
+            end = lapse_deleting(bounded, metric, static, dynamic)
+            _, captured, escaped = shell_trajectory_current(
+                old, p, bounded, end, species, zero, static, dynamic)
+            return end.active, captured, escaped
+
+        for mask, captured, escaped in (losses(pushed), jax.jit(losses)(pushed)):
+            assert jnp.array_equal(mask, active)
+            assert captured == escaped == 0.
+
     def test_neutral_shells_reflect_then_delete_by_local_lapse(self):
         static, dynamic = spherical_state()
         static = static._replace(lapse_deleting=True)

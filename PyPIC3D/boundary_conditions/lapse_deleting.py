@@ -43,4 +43,8 @@ def lapse_deleting(particles, metric, static_parameters, dynamic_parameters):
     specs = jax.tree.map(lambda value: tile_spec, values)
     active = jax.shard_map(one_tile, mesh=static_parameters.field_mesh,
                           in_specs=specs, out_specs=tile_spec, check_vma=False)(*values)
+    if static_parameters.solver == "dynamic_metric_spherical_sym":
+        from PyPIC3D.relativity.spherical_symmetry import finite_shells
+        # Invalid active orbits are numerical failures, never physical captures.
+        active = active | (particles.active & ~finite_shells(particles))
     return particles._replace(active=active)
