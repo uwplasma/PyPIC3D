@@ -297,6 +297,7 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
             key3,
         )
 
+        # drawn speeds at or above c give NaN in gamma; velocities read from files are not checked
         drawn = any(not isinstance(config[toml_key].get(f"initial_v{a}"), str) for a in "xyz")
         too_fast = int(jnp.sum(vx**2 + vy**2 + vz**2 >= dynamic_parameters.C**2)) if drawn else 0
         if too_fast:
@@ -304,7 +305,6 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
                 f"Species {particle_name}: {too_fast} of {N_particles} thermal velocity draws "
                 f"have speed >= c (thermal speed {float(vth):.3g}); lower the temperature or vth."
             )
-        # drawn speeds at or above c give NaN in gamma; velocities read from files are not checked
 
         x_bc = "periodic"
         if "x_bc" in config[toml_key]:
