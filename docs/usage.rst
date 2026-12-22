@@ -19,7 +19,7 @@ Cancellation and restart
 
 During evolution, press Ctrl+C or send ``SIGTERM`` to stop a simulation.
 PyPIC3D finishes the current timestep, waits for pending output and saves
-``checkpoint.pkl`` in the output directory. Wait for the ``Checkpoint saved``
+``checkpoint.npz`` in the output directory. Wait for the ``Checkpoint saved``
 message. The process exits with status 130 for Ctrl+C or 143 for ``SIGTERM``.
 
 Resume from the same working directory with the original configuration,
@@ -38,6 +38,21 @@ each invocation and excludes checkpoint serialization and time between jobs.
 Keep the checkpoint and ``data`` directory together. PyPIC3D refuses to
 reuse the checkpoint if the names, sizes or modification times of the text
 diagnostics, ``fields.h5`` or ``particles.h5`` have changed.
+
+Checkpoint format
+~~~~~~~~~~~~~~~~~
+
+The uncompressed ``checkpoint.npz`` archive contains numerical ``.npy`` arrays
+and a ``header.json`` describing the simulation state, configuration, next step,
+device mesh, diagnostic files and software versions. Inspect the header without
+loading the arrays with
+
+.. code-block:: bash
+
+   unzip -p checkpoint.npz header.json
+
+PyPIC3D verifies the checksum and JAX precision before restoring arrays with
+``allow_pickle=False``. The header records package versions for reproducibility.
 
 Configuration Sections
 ----------------------

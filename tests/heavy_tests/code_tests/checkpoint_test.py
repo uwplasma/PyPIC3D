@@ -37,10 +37,7 @@ class CheckpointEvolutionTests(unittest.TestCase):
         for (path, a), b in zip(jax.tree.leaves_with_path(actual), jax.tree.leaves(expected)):
             self.assertEqual(a.shape, b.shape, path)
             self.assertEqual(a.dtype, b.dtype, path)
-            if jnp.issubdtype(a.dtype, jnp.inexact):
-                self.assertTrue(bool(jnp.allclose(a, b, rtol=1.e-12, atol=1.e-12)), path)
-            else:
-                self.assertTrue(bool(jnp.array_equal(a, b)), path)
+            self.assertTrue(bool(jnp.array_equal(a, b)), path)
 
     def interrupt(self, config, **kwargs):
         # Deliver SIGINT during the first update, before the GR baseline write.
@@ -59,7 +56,7 @@ class CheckpointEvolutionTests(unittest.TestCase):
 
     def compare_run(self, config, *, repeat=False, **kwargs):
         parameters = config["simulation_parameters"]
-        checkpoint = self.root / "resumed" / "checkpoint.pkl"
+        checkpoint = self.root / "resumed" / "checkpoint.npz"
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             parameters["output_dir"] = str(self.root / "reference")
             reference = driver.run_PyPIC3D(config, **kwargs)
@@ -94,9 +91,8 @@ class CheckpointEvolutionTests(unittest.TestCase):
             times = [t for t, _ in rows]
             self.assertEqual(times, [t for t, _ in expected])
             self.assertEqual(len(times), len(set(times)))
-            self.assertTrue(bool(jnp.allclose(jnp.asarray([v for _, v in rows]),
-                                              jnp.asarray([v for _, v in expected]),
-                                              rtol=1.e-12, atol=1.e-12)), path.name)
+            self.assertTrue(bool(jnp.array_equal(jnp.asarray([v for _, v in rows]),
+                                                 jnp.asarray([v for _, v in expected]))), path.name)
         return result
 
     def test_dynamic_metric_work_energy(self):
@@ -201,7 +197,7 @@ class CheckpointEvolutionTests(unittest.TestCase):
             self.assertNotIn("Simulation Complete", output)
             self.assertNotIn("Final Electric Field Energy", output)
             self.assertFalse((self.root / "data" / "output.toml").exists())
-            _, step, _, elapsed = load_checkpoint(self.root / "checkpoint.pkl", config)
+            _, step, _, elapsed = load_checkpoint(self.root / "checkpoint.npz", config)
             self.assertGreater(step, previous)
             previous = step
             if sig == signal.SIGINT:
@@ -210,7 +206,7 @@ class CheckpointEvolutionTests(unittest.TestCase):
         finished = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=120)
         self.assertEqual(finished.returncode, 0, finished.stderr)
         self.assertIn("Simulation Complete", finished.stdout)
-        self.assertFalse((self.root / "checkpoint.pkl").exists())
+        self.assertFalse((self.root / "checkpoint.npz").exists())
         stats = toml.load(str(self.root / "data" / "output.toml"))["simulation_stats"]
         self.assertGreater(stats["total_time"], elapsed)
         self.assertEqual(stats["total_iterations"], 6)

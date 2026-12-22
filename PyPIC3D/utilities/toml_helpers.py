@@ -20,7 +20,7 @@ def load_config_file(*, return_args=False):
     parser = argparse.ArgumentParser(description="3D PIC code using Jax")
     parser.add_argument('--config', required=True, help='Path to the configuration file')
     parser.add_argument('--restart', action='store_true',
-                        help='Resume checkpoint.pkl in the configured output directory')
+                        help='Resume checkpoint.npz in the configured output directory')
     args = parser.parse_args()
     config_file = args.config
     print(f"Using Configuration File: {config_file}")
