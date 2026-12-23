@@ -50,6 +50,7 @@ class StaticParameters(NamedTuple):
     metric_backreaction: bool = True
     lapse_deleting: bool = False
     lapse_threshold: float = 0.1
+    max_punctures: int = 16
     collisions: tuple = ()
     bssn_evolution_parameters: object = None
     # JAX_BSSN's own BSSNParameters: every field is a run constant, and JAX_BSSN
@@ -113,6 +114,9 @@ def build_static_parameters(static_config):
     if (isinstance(lapse_threshold, bool) or not math.isfinite(float(lapse_threshold))
             or float(lapse_threshold) <= 0):
         raise ValueError("lapse_threshold must be finite and positive")
+    max_punctures = static_config.get("max_punctures", 16)
+    if isinstance(max_punctures, bool) or not isinstance(max_punctures, Integral) or max_punctures < 1:
+        raise ValueError("max_punctures must be a positive integer")
     if static_config.get("gr_work_energy_theorem", False) and static_config.get("solver") != "dynamic_metric":
         raise ValueError("GR work-energy theorem requires solver='dynamic_metric'")
     energy_reference = static_config.get("gr_work_energy_reference")
@@ -200,6 +204,7 @@ def build_static_parameters(static_config):
         metric_backreaction=bool(static_config.get("metric_backreaction", True)),
         lapse_deleting=bool(static_config.get("lapse_deleting", False)),
         lapse_threshold=float(lapse_threshold),
+        max_punctures=int(max_punctures),
     )
 
 

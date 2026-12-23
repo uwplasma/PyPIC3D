@@ -14,6 +14,11 @@ from PyPIC3D.boundary_conditions.grid_and_stencil import (
     prepare_particle_axis_stencil,
 )
 from PyPIC3D.deposition.shapes import get_first_order_weights, get_second_order_weights
+from PyPIC3D.particles.particle_batching import (
+    number_of_particle_batches,
+    particle_batch_indices,
+    prepare_particle_batches,
+)
 from PyPIC3D.relativity.core import contravariant_three_velocity
 from PyPIC3D.relativity.interpolate_metric import interpolate_metric, safe_inactive_positions
 from PyPIC3D.relativity.filtering import filter_gr_grid, particle_metric
@@ -62,27 +67,24 @@ def GR_direct_deposition(
     local_bc = 2
     species_weighted_charge = species_config.charge * species_config.weight
 
-    def deposit_one_tile(x_tile, u_tile, active_tile, tx, ty, tz, center_grid, tile_metric,
-                         parameters):
+    def deposit_particle_batch(position, u_cov, valid, species_indices, current,
+                               tx, ty, tz, center_grid, tile_metric, parameters):
         grid, (dx, dy, dz), species_weighted_charge, update_x = parameters
-        x = x_tile[..., 0].reshape(-1)
-        y = x_tile[..., 1].reshape(-1)
-        z = x_tile[..., 2].reshape(-1)
-        u_cov = u_tile.reshape(-1, 3)
-        active = active_tile.reshape(-1).astype(x.dtype)
-        q = jnp.broadcast_to(species_weighted_charge[:, jnp.newaxis], active_tile.shape).reshape(-1)
-        update_x1 = jnp.broadcast_to(update_x[:, 0, jnp.newaxis], active_tile.shape).reshape(-1)
-        update_x2 = jnp.broadcast_to(update_x[:, 1, jnp.newaxis], active_tile.shape).reshape(-1)
-        update_x3 = jnp.broadcast_to(update_x[:, 2, jnp.newaxis], active_tile.shape).reshape(-1)
+        active_axes = (not reduced_x, not reduced_y, not reduced_z)
+        # Padded entries must remain finite in both the metric and shape stencils.
+        position = safe_inactive_positions(position, valid, center_grid, active_axes, g)
+        x, y, z = (position[:, axis] for axis in range(3))
+        u_cov = jnp.where(valid[:, None], u_cov, 0.)
+        active = valid.astype(x.dtype)
+        q = jnp.where(valid, species_weighted_charge[species_indices], 0.)
+        update_x1 = update_x[species_indices, 0]
+        update_x2 = update_x[species_indices, 1]
+        update_x3 = update_x[species_indices, 2]
         dq = q / (dx * dy * dz)
 
-        active_axes = (not reduced_x, not reduced_y, not reduced_z)
-        evaluation_position = safe_inactive_positions(
-            jnp.stack((x, y, z), axis=-1), active.astype(bool), center_grid, active_axes, g)
-        u_cov = jnp.where(active[:, None].astype(bool), u_cov, 0.)
         metric_at_particles = interpolate_metric(
             tile_metric,
-            evaluation_position,
+            position,
             center_grid,
             static_parameters.metric,
             active_axes,
@@ -207,9 +209,7 @@ def GR_direct_deposition(
             zpts_face, z_weights_face, local_Nz, reduced_z, g
         )
 
-        tile_Jx = jnp.zeros(Jx_tiles.shape[3:], dtype=Jx_tiles.dtype)
-        tile_Jy = jnp.zeros(Jy_tiles.shape[3:], dtype=Jy_tiles.dtype)
-        tile_Jz = jnp.zeros(Jz_tiles.shape[3:], dtype=Jz_tiles.dtype)
+        tile_Jx, tile_Jy, tile_Jz = current
 
         for i in range(xpts_node.shape[0]):
             for j in range(ypts_node.shape[0]):
@@ -233,8 +233,31 @@ def GR_direct_deposition(
         center_grid = tuple(axis[0, 0, 0] for axis in coordinates)
         tile_metric = jax.tree.map(lambda value: value[0, 0, 0], geometry)
         tile_index = tuple(jax.lax.axis_index(axis) for axis in ("tile_x", "tile_y", "tile_z"))
-        current = deposit_one_tile(x[0, 0, 0], u[0, 0, 0], active[0, 0, 0],
-                                   *tile_index, center_grid, tile_metric, parameters)
+        active_tile = active[0, 0, 0]
+        capacity, batch_size, active_indices, n_active = prepare_particle_batches(
+            active_tile, static_parameters.particle_batch_size,
+        )
+        current = tuple(jnp.zeros(value.shape[3:], dtype=value.dtype) for value in J)
+        if capacity == 0:
+            return tuple(value[None, None, None] for value in current)
+
+        x_flat = x[0, 0, 0].reshape(-1, 3)
+        u_flat = u[0, 0, 0].reshape(-1, 3)
+        slots_per_species = active_tile.shape[-1]
+        n_batches = number_of_particle_batches(n_active, batch_size)
+
+        def deposit_batch(batch_index, current):
+            indices, valid = particle_batch_indices(
+                active_indices, n_active, batch_index, batch_size,
+            )
+            return deposit_particle_batch(
+                x_flat[indices], u_flat[indices], valid, indices // slots_per_species,
+                current, *tile_index, center_grid, tile_metric, parameters,
+            )
+
+        # Bound the Hermite gather by particle_batch_size and retain raw tile
+        # currents until the single halo fold and matched filter below.
+        current = jax.lax.fori_loop(0, n_batches, deposit_batch, current)
         return tuple(value[None, None, None] for value in current)
 
     # Interpolation reads only the metric and coordinates on this device.
