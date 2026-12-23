@@ -159,8 +159,9 @@ def build_field_output_map(
     Select the tiled mesh quantities written by field diagnostics.
 
     E, B, and J are the default output contract. Charge density and fluid
-    velocity are particle diagnostics and are only calculated when explicitly
-    requested.
+    velocity are only calculated when explicitly requested. For dynamical
+    lapse deletion, rho is the total physical charge density of live particles
+    and punctures.
     """
 
     dynamic_metric = getattr(static_parameters, "solver", None) == "dynamic_metric"
@@ -206,6 +207,15 @@ def build_field_output_map(
             dynamic_parameters,
         )
         if dynamic_metric:
+            if static_parameters.lapse_deleting:
+                from PyPIC3D.relativity.punctures import puncture_charge_density
+
+                # Combine the matched coordinate densities before converting
+                # once to physical density, as in the runtime Gauss source.
+                field_map["rho"] = field_map["rho"] + puncture_charge_density(
+                    dynamic_parameters.bssn_parameters.punctures, rho,
+                    static_parameters, dynamic_parameters,
+                )
             field_map["rho"] = field_map["rho"] / fields[6].center.sqrt_gamma
 
     if include_fluid_velocity:

@@ -13,6 +13,11 @@ from PyPIC3D.boundary_conditions.ghost_cells import (
     update_tiled_ghost_cells,
 )
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
+from PyPIC3D.particles.particle_batching import (
+    number_of_particle_batches,
+    particle_batch_indices,
+    prepare_particle_batches,
+)
 
 
 def shift_old_stencil(old_w_list, shift):
@@ -103,20 +108,56 @@ def _deposit_esirkepov_tiles(
     weighted_charge = species.charge * species.weight
 
     def deposit_one_tile(old_tile, endpoint_tile, velocity_tile, active_tile, tx, ty, tz):
-        old_position = tuple(old_tile[..., axis].reshape(-1) for axis in range(3))
-        new_position = tuple(endpoint_tile[..., axis].reshape(-1) for axis in range(3))
-        velocity = tuple(velocity_tile[..., axis].reshape(-1) for axis in range(3))
-        charge = jnp.broadcast_to(weighted_charge[:, None], active_tile.shape).reshape(-1)
-        update_axes = tuple(
-            jnp.broadcast_to(species.update_x[:, axis, None], active_tile.shape).reshape(-1)
-            for axis in range(3)
+        particle_capacity, batch_size, active_indices, n_active = prepare_particle_batches(
+            active_tile, static.particle_batch_size,
         )
-        return esirkepov_tile_currents(
-            new_position, old_position, velocity, charge,
-            active_tile.reshape(-1).astype(old_position[0].dtype), update_axes,
-            tuple(grid[tx, ty, tz] for grid in grids), active_axes, local_shape,
-            templates, static.shape_factor, dynamic.dx, dynamic.dy, dynamic.dz, dynamic.dt,
+        if particle_capacity == 0:
+            return templates
+
+        old_flat = old_tile.reshape(-1, 3)
+        endpoint_flat = endpoint_tile.reshape(-1, 3)
+        velocity_flat = velocity_tile.reshape(-1, 3)
+        slots_per_species = active_tile.shape[-1]
+        n_batches = number_of_particle_batches(n_active, batch_size)
+        tile_axis_grids = tuple(grid[tx, ty, tz] for grid in grids)
+        safe_position = jnp.stack(tuple(grid[grid.size // 2] for grid in tile_axis_grids))
+
+        def deposit_batch(batch_state):
+            batch_index, tile_Jx, tile_Jy, tile_Jz = batch_state
+            particle_indices, valid = particle_batch_indices(
+                active_indices, n_active, batch_index, batch_size,
+            )
+            # A vmapped loop can evaluate an empty tile while another tile is
+            # still depositing. Keep unused slots finite before stencil work.
+            old_batch = jnp.where(valid[:, None], old_flat[particle_indices], safe_position)
+            endpoint_batch = jnp.where(valid[:, None], endpoint_flat[particle_indices], safe_position)
+            velocity_batch = jnp.where(valid[:, None], velocity_flat[particle_indices], 0.0)
+            species_indices = particle_indices // slots_per_species
+            charge = jnp.where(valid, weighted_charge[species_indices], 0.0)
+            update_axes = species.update_x[species_indices]
+
+            # Accumulate raw tile currents; fold and refresh their halos once
+            # after all particles and tiles have deposited.
+            tile_Jx, tile_Jy, tile_Jz = esirkepov_tile_currents(
+                tuple(endpoint_batch[:, axis] for axis in range(3)),
+                tuple(old_batch[:, axis] for axis in range(3)),
+                tuple(velocity_batch[:, axis] for axis in range(3)),
+                charge, valid.astype(old_tile.dtype),
+                tuple(update_axes[:, axis] for axis in range(3)),
+                tile_axis_grids, active_axes, local_shape,
+                (tile_Jx, tile_Jy, tile_Jz), static.shape_factor,
+                dynamic.dx, dynamic.dy, dynamic.dz, dynamic.dt,
+            )
+            return batch_index + 1, tile_Jx, tile_Jy, tile_Jz
+
+        def batches_remaining(batch_state):
+            batch_index, _, _, _ = batch_state
+            return batch_index < n_batches
+
+        _, tile_Jx, tile_Jy, tile_Jz = jax.lax.while_loop(
+            batches_remaining, deposit_batch, (jnp.asarray(0), *templates),
         )
+        return tile_Jx, tile_Jy, tile_Jz
 
     tile_indices = jnp.meshgrid(*(jnp.arange(count) for count in tile_counts), indexing="ij")
     deposit_tiles = deposit_one_tile
@@ -268,7 +309,7 @@ def esirkepov_tile_currents(
     tile_Jx = Jx_template
     tile_Jy = Jy_template
     tile_Jz = Jz_template
-    # initialize the local tile current arrays to zero
+    # accumulate into the supplied tile currents before folding their halos
 
     if x_active and y_active and z_active:
         # if all three axes are active, compute the 3D Esirkepov weights and deposit the currents accordingly

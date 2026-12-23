@@ -56,7 +56,7 @@ kb = 1.0
 
 relativistic = true
 particle_pusher = "hybrid_boris_geodesic"
-current_calculation = "GR_direct_deposition"
+current_calculation = "esirkepov"
 filter_j = "none"
 shape_factor = 2
 guard_cells = 3

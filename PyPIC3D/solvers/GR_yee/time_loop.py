@@ -30,6 +30,7 @@ def time_loop_static_metric(
     injection_key=None,
     step=0,
     injection_interval_steps=1,
+    punctures=None,
 ):
     """
     Advance a tiled PIC system in a prescribed 3+1 metric.
@@ -50,8 +51,11 @@ def time_loop_static_metric(
     E/H use target-site lapse-metric coefficients and unlimited upstream
     reconstruction of the shift cross products, with velocity -beta. At least
     two guards are required. Native curls and time staggering are unchanged.
-    Empty particle storage takes a vacuum step, skipping the particle push,
-    deposition, current transform, and particle tile communication.
+    Empty particle storage skips the particle push, particle deposition,
+    current transform, and particle tile communication.
+    For dynamical lapse deletion, ``punctures`` appends the updated tracker to
+    the usual outputs. Captured particles deposit their final trajectory
+    directly to the puncture endpoint before their slots become inactive.
     """
 
     if static_parameters.guard_cells < 2:
@@ -81,9 +85,29 @@ def time_loop_static_metric(
     D_n, B_n_minushalf, J_n_minushalf, rho, phi, external_fields, metric, previous_fields, overflow_previous = fields
     # unpack the fixed-metric field state
 
-    particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
-    # Remove particles already below the lapse threshold before gathering
-    # forces, while retaining the current from the previous physical step.
+    # Save the unwrapped start positions and activity for the final deposit,
+    # including particles captured before the push.
+    particles_n = particles
+
+    tracking_punctures = static_parameters.solver == "dynamic_metric" and static_parameters.lapse_deleting
+    if tracking_punctures:
+        from PyPIC3D.relativity.punctures import (
+            capture_particles, puncture_current, wrap_puncture_positions,
+        )
+        if punctures is None:
+            raise ValueError("Dynamical lapse deletion requires the puncture tracker for this PIC interval")
+        if current_transform is not None:
+            raise ValueError("Puncture sources require the matched GR current filter")
+        puncture_start = punctures
+        particles, punctures, start_owner = capture_particles(
+            particles, species_config, static_parameters, dynamic_parameters, punctures)
+        endpoint = punctures.time_evolve(metric, static_parameters, dynamic_parameters)
+        # Pre-push captures follow their owner's full interval displacement.
+        capture_position = particles.x + (endpoint.position - punctures.position)[jnp.maximum(start_owner, 0)]
+    else:
+        particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
+        particles_n = particles
+    # Capture before gathering forces; retain the preceding physical current.
 
     d_absorber, b_absorber = (None, None) if absorber is None else absorber
 
@@ -102,12 +126,8 @@ def time_loop_static_metric(
     B_n = update_B(E_n_minusonehalf, B_n_minusone, metric, static_parameters, dynamic_parameters, dynamic_parameters.dt, absorber=b_absorber)
     # update the densitized magnetic field using the centered displacement field
 
-    particles_n = particles
-    # keep the time level n positions for the charge-conserving deposition.  The
-    # push does not retile and does not wrap, so particles_n and the pushed
-    # particles share one tile frame and differencing their positions gives the
-    # true displacement.
-
+    diagnostic_start = particles
+    diagnostic_end = particles
     if particles.active.size:
         push_D, push_B = add_external_fields(D_n, B_n, external_fields)
         # Evolved and external fields have already been refreshed.
@@ -116,12 +136,30 @@ def time_loop_static_metric(
             static_parameters, dynamic_parameters,
         )
 
+        # CFL diagnostics describe the physical push, before endpoint capture.
+        diagnostic_end = particles
+        deposition_particles = particles
+        deposition_species = species_config
+        if tracking_punctures:
+            particles, endpoint, end_owner = capture_particles(
+                particles, species_config, static_parameters, dynamic_parameters, endpoint)
+            particles = particles._replace(x=jnp.where(
+                (start_owner >= 0)[..., None], capture_position, particles.x))
+            captured = (start_owner >= 0) | (end_owner >= 0)
+            # Capture changes the charge shape even on a species-frozen axis.
+            # Surviving trajectories retain the original position masks.
+            update_x = species_config.update_x[None, None, None, :, None, :]
+            deposition_particles = particles._replace(
+                x=jnp.where(update_x | captured[..., None], particles.x, particles_n.x),
+                active=particles_n.active)
+            deposition_species = species_config._replace(update_x=jnp.ones_like(species_config.update_x))
+
         if static_parameters.current_deposition == "esirkepov":
             # Endpoint deposition must precede wrapping and full-step migration.
             # Midpoint particles are only needed by direct deposition.
             centered_overflow = False
             J_n_plushalf = Esirkepov_current(
-                particles_n, particles, species_config, J_n_minushalf,
+                particles_n, deposition_particles, deposition_species, J_n_minushalf,
                 static_parameters, dynamic_parameters,
             )
             J_n_plushalf = tuple(filter_gr_grid(
@@ -138,14 +176,15 @@ def time_loop_static_metric(
             J_n_plushalf = current_transform(J_n_plushalf)
     else:
         # Storage shape is static under JIT, so vacuum runs never trace the
-        # particle kernels. Clear both time levels to exclude stale current.
+        # particle kernels. Retain the preceding puncture source when present.
         J_n_plushalf = tuple(jnp.zeros_like(component) for component in J_n_minushalf)
-        J_n_minushalf = J_n_plushalf
+        if not tracking_punctures:
+            J_n_minushalf = J_n_plushalf
         centered_overflow = False
 
     boundary_diagnostics = None
     if return_diagnostics:
-        boundary_diagnostics = step_diagnostics(particles_n, particles, J_n_plushalf, species_config,
+        boundary_diagnostics = step_diagnostics(diagnostic_start, diagnostic_end, J_n_plushalf, species_config,
                                                 static_parameters, dynamic_parameters)
     fullstep_overflow = False
     if particles.active.size:
@@ -154,11 +193,19 @@ def time_loop_static_metric(
             static_parameters,
             dynamic_parameters,
         )
-        particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
-        # The completed trajectory has deposited its current. Test the final
-        # position in its owning tile before the next particle push.
+        if not tracking_punctures:
+            particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
+        # Capture endpoints have already deposited, before wrapping and migration.
     overflow = overflow_previous | centered_overflow | fullstep_overflow
     # apply boundaries and restore full-step tile ownership for the next push while preserving all overflow events
+
+    if tracking_punctures:
+        source = puncture_current(puncture_start, endpoint, J_n_minushalf,
+                                  static_parameters, dynamic_parameters)
+        J_n_plushalf = tuple(a + b for a, b in zip(J_n_plushalf, source))
+        # Deposit with unwrapped endpoints, then restore the periodic chart.
+        punctures = endpoint._replace(position=wrap_puncture_positions(
+            endpoint.position, static_parameters, dynamic_parameters))
 
 
     E_n = compute_covariant_E(
@@ -202,4 +249,6 @@ def time_loop_static_metric(
     # pack the fixed-metric field state
 
     result = (particles, fields, boundary_diagnostics) if return_diagnostics else (particles, fields)
+    if tracking_punctures:
+        result += (punctures,)
     return result + (injection_key, injection_counts) if pair_injector is not None else result

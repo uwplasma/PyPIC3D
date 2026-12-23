@@ -357,6 +357,7 @@ def default_parameters():
         "particle_z_bc": "periodic",
         "lapse_deleting": False,
         "lapse_threshold": 0.1,
+        "max_punctures": 16,
         "x_bc": "periodic",
         "y_bc": "periodic",
         "z_bc": "periodic",
@@ -692,9 +693,12 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     )
     particles = particles._replace(key=jax.random.PRNGKey(int(config.get("simulation_parameters", {}).get("seed", 0))))
     particles = shard_tiled_particles(particles, static_parameters)
-    if static_parameters.lapse_deleting:
+    common_initial_particles = particles if dynamic_metric and static_parameters.lapse_deleting else None
+    if static_parameters.lapse_deleting and not dynamic_metric:
         # Initial output and leapfrog histories must use the surviving ensemble.
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
+    # Dynamic initialization transfers the original charge cloud to punctures
+    # after constructing D, before seeding its staggered field histories.
     plotting_parameters = {
         **plotting_parameters,
         "particle_species_names": particle_species_names,
@@ -703,7 +707,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
 
     # positions and velocities are both at t=0 here (before the leapfrog seed),
     # so the histograms use the stored positions without a half-step shift
-    if not distributed:
+    if not distributed and common_initial_particles is None:
         plot_initial_tiled_histograms(
             particles, particle_species_names, dynamic_parameters,
             path=f"{static_parameters.output_dir}/data",
@@ -719,7 +723,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     if not distributed:
         particle_sanity_check(particles)
 
-    if plotting_parameters["dump_particles"]:
+    if plotting_parameters["dump_particles"] and common_initial_particles is None:
         write_openpmd_initial_particles(
             particles,
             static_parameters,
@@ -875,6 +879,19 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         particles, fields, dynamic_parameters = initialize_dynamical_relativity(
             particles, species_config, fields, static_parameters, dynamic_parameters,
         )
+        if common_initial_particles is not None:
+            # Capture changes only activity at t=0. Save the retained ensemble
+            # with its original common-time momenta, before the backward seed.
+            common_initial_particles = common_initial_particles._replace(active=particles.active)
+            if not distributed:
+                plot_initial_tiled_histograms(
+                    common_initial_particles, particle_species_names, dynamic_parameters,
+                    path=f"{static_parameters.output_dir}/data")
+            if plotting_parameters["dump_particles"]:
+                write_openpmd_initial_particles(
+                    common_initial_particles, static_parameters, dynamic_parameters,
+                    static_parameters.output_dir, species_config=species_config,
+                    species_names=particle_species_names, metric=fields[6])
         print_bssn_constraints("Initial", particles, species_config, fields,
                                static_parameters, dynamic_parameters)
     elif static_metric:

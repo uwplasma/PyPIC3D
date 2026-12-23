@@ -118,6 +118,10 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
             )
             if dynamic_metric:
                 particles, fields, dynamic_parameters = result
+                if static_parameters.lapse_deleting:
+                    from PyPIC3D.relativity.punctures import check_puncture_status
+
+                    check_puncture_status(dynamic_parameters.bssn_parameters.punctures)
             elif pair_injector is None:
                 particles, fields = result
             else:

@@ -18,7 +18,7 @@ MAX_NEWTON_ITERATIONS = 20
 BOUNDARY_TOLERANCE = 1.0e-10
 
 
-def metric_residual(log_W, bssn, particle_energy, electromagnetic_energy):
+def metric_residual(log_W, bssn, params, particle_energy, electromagnetic_energy):
     """Return Hamiltonian, asymptotic Robin residual, and outer-node mask.
 
     Fixed particles at rest have rho_dust = W^3 rho_dust_flat. Fixed
@@ -28,7 +28,6 @@ def metric_residual(log_W, bssn, particle_energy, electromagnetic_energy):
     """
     W = jnp.exp(log_W)
     state = bssn.state._replace(conformal_factor=W)
-    params = bssn.evolution_parameters
     rho = W**3 * particle_energy + W**4 * electromagnetic_energy
     hamiltonian = compute_hamiltonian_constraint_with_matter(state, params, rho)
 
@@ -45,7 +44,7 @@ def metric_residual(log_W, bssn, particle_energy, electromagnetic_energy):
     return hamiltonian, robin, boundary
 
 
-def solve_initial_metric(bssn, particle_energy, electromagnetic_energy,
+def solve_initial_metric(bssn, params, particle_energy, electromagnetic_energy,
                          *, constraint_tolerance=None,
                          max_newton_iterations=MAX_NEWTON_ITERATIONS):
     """Return solved BSSN state, H/Robin histories, and Hamiltonian tolerance.
@@ -53,7 +52,7 @@ def solve_initial_metric(bssn, particle_energy, electromagnetic_energy,
     Newton corrections use autodiff Jacobian-vector products, keeping memory
     proportional to the grid rather than forming a dense 3D Jacobian.
     """
-    dx = float(bssn.evolution_parameters.dx)
+    dx = float(params.dx)
     length = dx * max(bssn.state.conformal_factor.shape)
     source_scale = max(float(16 * jnp.pi * jnp.max(
         jnp.abs(particle_energy) + jnp.abs(electromagnetic_energy))), 1.0 / length**2)
@@ -62,12 +61,12 @@ def solve_initial_metric(bssn, particle_energy, electromagnetic_energy,
 
     def residual(unknown):
         hamiltonian, robin, boundary = metric_residual(
-            unknown, bssn, particle_energy, electromagnetic_energy)
+            unknown, bssn, params, particle_energy, electromagnetic_energy)
         return jnp.where(boundary, robin, hamiltonian / source_scale)
 
     evaluate = jax.jit(residual)
     unknown = jnp.log(bssn.state.conformal_factor)
-    _, _, boundary = metric_residual(unknown, bssn, particle_energy, electromagnetic_energy)
+    _, _, boundary = metric_residual(unknown, bssn, params, particle_energy, electromagnetic_energy)
 
     @jax.jit
     def newton_correction(unknown, value):

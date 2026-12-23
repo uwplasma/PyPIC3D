@@ -23,6 +23,7 @@ class BSSNParameters(NamedTuple):
 
     state: object
     time: object
+    punctures: object = None
 
 
 BSSN_FACE_NAMES = ("xl_bc", "xr_bc", "yl_bc", "yr_bc", "zl_bc", "zr_bc")

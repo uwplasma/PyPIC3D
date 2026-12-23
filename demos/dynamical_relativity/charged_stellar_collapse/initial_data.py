@@ -71,7 +71,7 @@ def build_parameters(nx, half_width, output_dir):
     config["grids"] = dict(center=center, vertex=vertex, tiled_center_grid=tiled_center,
                            tiled_vertex_grid=tiled_vertex)
     dynamic = build_dynamic_parameters(config)
-    bssn = build_bssn_parameters(static, dynamic, evolution_parameters=dict(
+    static, bssn = build_bssn_parameters(static, dynamic, evolution_parameters=dict(
         gauge=1, zero_shift=0, eta=2.0, g=0.75, kappa=0.0, nu=0.002,
         xl_bc=1, xr_bc=1, yl_bc=1, yr_bc=1, zl_bc=1, zr_bc=1))
     return static, dynamic._replace(bssn_parameters=bssn)
@@ -131,7 +131,8 @@ def build_initial_data(*, nx=NX, half_width=HALF_WIDTH, radius=SPHERE_RADIUS,
     electromagnetic_energy = compute_electromagnetic_energy_momentum(moments, flat)[0]
 
     state, history, boundary_history, tolerance = solve_initial_metric(
-        dynamic.bssn_parameters, particle_energy, electromagnetic_energy,
+        dynamic.bssn_parameters, static.bssn_evolution_parameters,
+        particle_energy, electromagnetic_energy,
         constraint_tolerance=constraint_tolerance)
     dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(state=state))
     metric = build_bssn_metric(state, static, dynamic)
@@ -141,6 +142,7 @@ def build_initial_data(*, nx=NX, half_width=HALF_WIDTH, radius=SPHERE_RADIUS,
     if not bool(jnp.all(jnp.isfinite(rho))) or source_error > 1.0e-12 * max(float(jnp.max(jnp.abs(rho))), 1.0e-30):
         raise RuntimeError("Production energy density disagrees with the Newton source")
     H, robin, boundary = metric_residual(jnp.log(state.conformal_factor), dynamic.bssn_parameters,
+                                        static.bssn_evolution_parameters,
                                         particle_energy, electromagnetic_energy)
     h_norm = float(jnp.max(jnp.where(boundary, 0.0, jnp.abs(H))))
     boundary_error = float(jnp.max(jnp.where(boundary, jnp.abs(robin), 0.0)))
@@ -154,7 +156,7 @@ def build_initial_data(*, nx=NX, half_width=HALF_WIDTH, radius=SPHERE_RADIUS,
     mass_flux = 0.0
     weights = jnp.ones(nx).at[0].set(0.5).at[-1].set(0.5)
     for d in range(3):
-        derivative = diff1_physical(psi, d, dynamic.bssn_parameters.evolution_parameters)
+        derivative = diff1_physical(psi, d, static.bssn_evolution_parameters)
         flux = jnp.take(derivative, -1, axis=d) - jnp.take(derivative, 0, axis=d)
         mass_flux = mass_flux + jnp.sum(flux * weights[:, None] * weights[None, :]) * dynamic.dx**2
     adm_mass = float(-mass_flux / (2*jnp.pi))
