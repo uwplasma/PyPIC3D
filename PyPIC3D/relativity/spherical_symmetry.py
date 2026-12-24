@@ -19,7 +19,6 @@ from JAX_BSSN.cartoon.symmetry import reflect
 from JAX_BSSN.evolution.time_evolve import (
     enforce_algebraic_constraints, compute_bssn_rhs_with_matter,
 )
-from PyPIC3D.deposition.Esirkepov import Esirkepov_current
 from PyPIC3D.deposition.shapes import get_axis_weights
 from PyPIC3D.relativity.core import (
     Metric, YeeMetric, D_FIELD_LOCATIONS, B_FIELD_LOCATIONS,
@@ -207,9 +206,6 @@ def charge_density(particles, species, template, static, dynamic):
     q = jnp.where(particles.active.reshape(-1), q, 0.)
     radius = jnp.where(particles.active.reshape(-1), particles.x[..., 0].reshape(-1), 0.)
     rho = deposit_profile(radius, q, static.tile_shape[0], dynamic.dx, static.shape_factor)
-    if static.puncture_charge_transfer:
-        rho += deposit_profile(jnp.zeros(1), jnp.atleast_1d(dynamic.bssn_parameters.puncture_charge),
-                               static.tile_shape[0], dynamic.dx, static.shape_factor)
     g = static.guard_cells
     result = jnp.zeros_like(template)
     return result.at[0, 0, 0, g:g+static.tile_shape[0], g, g].set(rho)
@@ -230,7 +226,7 @@ def fluid_velocity(particles, species, template, static, dynamic):
     return radial, jnp.zeros_like(template), jnp.zeros_like(template)
 
 
-def shell_flux_current(flux, template, static, dynamic, *, initial_D=False):
+def shell_flux_current(flux, template, static, dynamic):
     """Convert charge per unit time through each sphere to a densitized Yee current."""
     g, nr = static.guard_cells, static.tile_shape[0]
     dr = dynamic.dx
@@ -240,9 +236,6 @@ def shell_flux_current(flux, template, static, dynamic, *, initial_D=False):
     zero = jnp.zeros_like(template[0])
     native = zero.at[ray].set(radial)
     Jx, Jy, Jz = refresh_vector((native, zero, zero), static, D_FIELD_LOCATIONS)
-    if initial_D:
-        # The startup transfer is applied directly to the already refreshed D.
-        return Jx, Jy, Jz
 
     # The origin carries zero flux. On the ray the four transverse faces
     # contribute equally to div J by odd parity and y/z symmetry.
@@ -256,48 +249,21 @@ def shell_flux_current(flux, template, static, dynamic, *, initial_D=False):
     return Jx, Jy, Jz
 
 
-def shell_transfer_flux(start, pushed, bounded, end, species, static, dynamic):
-    """Transport the remaining endpoint charge to the outer face or the puncture."""
-    nr = static.tile_shape[0]
-    # A lapse mask at a geometry switch can remove a shell before the push.
-    radius = jnp.where(pushed.active, pushed.x[..., 0], start.x[..., 0])
-    lost = start.active & ~end.active & finite_shells(pushed)
-    escaped = lost & ~bounded.active & (radius > nr*dynamic.dx)
-    captured = lost & ~escaped & static.puncture_charge_transfer
-    transfer = shell_charge(captured, species)
-    removed = escaped | captured
+def shell_current(current, particles, escaped, species, static, dynamic):
+    """Convert the Cartesian Esirkepov deposit to flux through spherical faces."""
+    g, nr = static.guard_cells, static.tile_shape[0]
+    flux = current[0][0, 0, 0, g:g+nr, g, g] * dynamic.dy * dynamic.dz
 
-    def event_flux(_):
-        # Only the in-domain part of an escaping shape still needs transport.
-        r = jnp.where(removed, radius, 0.)
-        q = removed*(species.charge*species.weight)[:, None]
-        Q = shell_integrals(r.ravel(), q.ravel(), nr, dynamic.dx, static.shape_factor)
-        if static.puncture_charge_transfer:
-            # Both reflected CIC and TSC place the origin charge in shell zero.
-            Q = Q.at[0].add(-transfer)
-        return jnp.cumsum(Q)/dynamic.dt
+    def escape_flux(flux):
+        # The endpoint deposit already moved the shell past the outer face.
+        # Transport only the portion of its shape still overlapping the grid.
+        radius = jnp.where(escaped, particles.x[..., 0], 0.)
+        q = escaped * (species.charge * species.weight)[:, None]
+        Q = shell_integrals(radius.ravel(), q.ravel(), nr, dynamic.dx, static.shape_factor)
+        return flux + jnp.cumsum(Q) / dynamic.dt
 
-    flux = jax.lax.cond(jnp.any(removed), event_flux,
-                        lambda _: jnp.zeros(nr, dtype=start.x.dtype), operand=None)
-    return flux, transfer, shell_charge(escaped, species)
-
-
-def shell_trajectory_current(start, pushed, bounded, end, species, template, static, dynamic):
-    """Wrap the standard 1D Esirkepov deposit on the folded radial trajectory."""
-    # Keep the same active slots at both endpoints of the physical push.
-    # Inactive coordinates may contain NaNs even when their charge is zero.
-    active = pushed.active
-    old = start._replace(active=active, x=jnp.where(active[..., None], start.x, 0.))
-    new = pushed._replace(x=jnp.where(active[..., None], pushed.x, 0.))
-    Jx, _, _ = Esirkepov_current(old, new, species, template, static, dynamic)
-
-    # Recover the charge rate through each Cartesian face before dividing
-    # by spherical face area. Transfers may span many cells independently.
-    g = static.guard_cells
-    motion = Jx[0, 0, 0, g:-g, g, g]*dynamic.dy*dynamic.dz
-    events, captured, escaped = shell_transfer_flux(start, pushed, bounded, end, species, static, dynamic)
-    current = shell_flux_current(motion + events, template, static, dynamic)
-    return current, captured, escaped
+    flux = jax.lax.cond(jnp.any(escaped), escape_flux, lambda f: f, flux)
+    return shell_flux_current(flux, current, static, dynamic)
 
 
 def shell_history_current(particles, species, template, metric, static, dynamic):

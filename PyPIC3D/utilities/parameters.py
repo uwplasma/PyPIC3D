@@ -1,4 +1,4 @@
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS, GR_METRIC_SOLVERS
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 import math
 import jax.numpy as jnp
 from numbers import Integral
@@ -51,7 +51,7 @@ class StaticParameters(NamedTuple):
     metric_backreaction: bool = True
     lapse_deleting: bool = False
     lapse_threshold: float = 0.1
-    puncture_charge_transfer: bool = False
+    max_punctures: int = 16
     collisions: tuple = ()
     bssn_evolution_parameters: object = None
     # JAX_BSSN's own BSSNParameters: every field is a run constant, and JAX_BSSN
@@ -109,10 +109,6 @@ def build_static_parameters(static_config):
     """
 
     static_config = dict(static_config)
-    cartoon_current = (static_config.get("solver") == "dynamic_metric_spherical_sym" and
-                       static_config.get("current_deposition") == "esirkepov")
-    if static_config.get("puncture_charge_transfer") and not (cartoon_current and static_config.get("lapse_deleting")):
-        raise ValueError("Puncture charge transfer requires spherical Esirkepov and lapse deletion")
     particle_bc = _axis_tuple(static_config.get("particle_boundary_conditions", (0, 0, 0)))
     if any(code not in (0, 1, 2) for code in particle_bc):
         raise ValueError("Particle boundary codes must be periodic (0), reflecting (1), or absorbing (2)")
@@ -122,7 +118,12 @@ def build_static_parameters(static_config):
     if (isinstance(lapse_threshold, bool) or not math.isfinite(float(lapse_threshold))
             or float(lapse_threshold) <= 0):
         raise ValueError("lapse_threshold must be finite and positive")
-    if static_config.get("gr_work_energy_theorem", False) and static_config.get("solver") not in DYNAMIC_METRIC_SOLVERS:
+    max_punctures = static_config.get("max_punctures", 16)
+    if isinstance(max_punctures, bool) or not isinstance(max_punctures, Integral) or max_punctures < 1:
+        raise ValueError("max_punctures must be a positive integer")
+    if static_config.get("solver") == "dynamic_metric_spherical_sym":
+        max_punctures = 1
+    if static_config.get("gr_work_energy_theorem", False) and static_config.get("solver") != "dynamic_metric":
         raise ValueError("GR work-energy theorem requires solver='dynamic_metric'")
     energy_reference = static_config.get("gr_work_energy_reference")
     if energy_reference is not None and (
@@ -209,7 +210,7 @@ def build_static_parameters(static_config):
         metric_backreaction=bool(static_config.get("metric_backreaction", True)),
         lapse_deleting=bool(static_config.get("lapse_deleting", False)),
         lapse_threshold=float(lapse_threshold),
-        puncture_charge_transfer=bool(static_config.get("puncture_charge_transfer", False)),
+        max_punctures=int(max_punctures),
     )
 
 

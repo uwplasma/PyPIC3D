@@ -101,7 +101,7 @@ def diagnostics(times, steps, charge):
     """Check the charge budget and distinguish shell conservation from Yee continuity."""
     def samples(name):
         t, values = np.loadtxt(DATA / (name + ".txt"), delimiter=",", ndmin=2).T
-        if not np.isfinite(values).all():
+        if not (np.isfinite(t).all() and np.isfinite(values).all()):
             raise RuntimeError(f"Nonfinite {name} diagnostic")
         return t, values
 
@@ -114,20 +114,21 @@ def diagnostics(times, steps, charge):
     active = snapshots("active_charge")
     puncture = snapshots("puncture_charge")
     escaped = snapshots("escaped_charge")
-    deleted = snapshots("lapse_deleted_charge")
-    budget = np.abs(active + puncture + escaped + deleted - charge)
+    budget = np.abs(active + puncture + escaped - charge)
     gauss = snapshots("gauss_max")
     shell_t, shell = samples("shell_charge_error_max")
-    yee_t, yee = samples("continuity_max")
-    if not (np.array_equal(shell_t, yee_t) and len(shell_t) == steps
+    yee_t, yee = samples("yee_charge_error_max")
+    native_t, native = samples("continuity_max")
+    if not (np.array_equal(shell_t, yee_t) and np.array_equal(shell_t, native_t)
+            and len(shell_t) == steps
             and np.allclose(shell_t, np.arange(1, steps+1)*times[-1]/steps,
                             rtol=1.e-10, atol=1.e-13)):
         raise ValueError("Incomplete continuity diagnostics")
 
     result = dict(active_charge=active[-1], puncture_charge=puncture[-1],
-                  escaped_charge=escaped[-1], lapse_deleted_charge=deleted[-1],
-                  lapse_deleted_charge_max=np.max(np.abs(deleted)), charge_budget_max=budget.max(),
-                  shell_charge_error_max=shell.max(), native_continuity_max=yee.max(),
+                  escaped_charge=escaped[-1], charge_budget_max=budget.max(),
+                  shell_charge_error_max=shell.max(), yee_charge_error_max=yee.max(),
+                  native_continuity_max=native.max(),
                   gauss_max=gauss.max(), gauss_final=gauss[-1])
     for name in ("hamiltonian_l2", "momentum_l2", "divB_max", "max_cell_displacement"):
         t, values = samples(name)
@@ -136,15 +137,25 @@ def diagnostics(times, steps, charge):
             raise ValueError(f"Incomplete {name} diagnostics")
         result[name + "_peak"] = values.max()
         result[name + "_final"] = values[-1]
+    # A change between snapshots only brackets net transfer. Capture at
+    # startup or cancellation of opposite charges need not produce a change.
+    result["initial_puncture_charge"] = puncture[0]
     capture = np.flatnonzero(np.diff(puncture) != 0)
     if capture.size:
         start, end = capture[0], capture[-1]+1
         interval = (yee_t > times[start]) & (yee_t <= times[end])
         result.update(capture_interval=[times[start], times[end]],
-                      capture_native_continuity_max=yee[interval].max(),
+                      capture_native_continuity_max=native[interval].max(),
+                      capture_yee_charge_error_max=yee[interval].max(),
                       capture_shell_charge_error_max=shell[interval].max(),
                       gauss_before_capture=gauss[start], gauss_after_capture=gauss[end])
     return result
+
+
+def check_charge_conservation(summary):
+    for name in ("charge_budget_max", "shell_charge_error_max", "yee_charge_error_max"):
+        if not summary[name] <= CHARGE_TOLERANCE:
+            raise RuntimeError(f"{name} = {summary[name]:.6g} exceeds {CHARGE_TOLERANCE:.6g}")
 
 
 def plot_component(radius, numerical, exact, name, symbol, horizon, time, ratio):
@@ -197,10 +208,7 @@ def main():
     # Charge accounting is meaningful even if no horizon forms.
     summary = diagnostics(times, steps, charge)
     (OUTPUT / "diagnostics.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
-    if summary["lapse_deleted_charge_max"] != 0.:
-        raise RuntimeError("The transfer-enabled reference lost charge through lapse deletion")
-    if max(summary["charge_budget_max"], summary["shell_charge_error_max"]) > CHARGE_TOLERANCE:
-        raise RuntimeError("Shell continuity or signed charge budget exceeds tolerance")
+    check_charge_conservation(summary)
     if summary["max_cell_displacement_peak"] > 1. + 1.e-12:
         raise RuntimeError("A shell moved more than one cell in a PIC half-step")
 

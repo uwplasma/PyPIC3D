@@ -143,6 +143,10 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                             if not all(math.isfinite(v) for v in values):
                                 raise RuntimeError(f"Nonfinite {key} at step {t+1}: {values}")
                             write_data(f"{output_dir}/data/{filename}.txt", time, max(values))
+                if static_parameters.lapse_deleting:
+                    from PyPIC3D.relativity.punctures import check_puncture_status
+
+                    check_puncture_status(dynamic_parameters.bssn_parameters.punctures)
             elif pair_injector is None:
                 particles, fields = result
             else:

@@ -23,9 +23,8 @@ class BSSNParameters(NamedTuple):
 
     state: object
     time: object
-    puncture_charge: object = 0.0
+    punctures: object = None
     escaped_charge: object = 0.0
-    lapse_deleted_charge: object = 0.0
 
 
 BSSN_FACE_NAMES = ("xl_bc", "xr_bc", "yl_bc", "yr_bc", "zl_bc", "zr_bc")
@@ -288,6 +287,4 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
     static_parameters = static_parameters._replace(
         bssn_evolution_parameters=evolution_parameters)
     zero_charge = jnp.zeros((), dtype=state.lapse.dtype)
-    return static_parameters, BSSNParameters(state, jnp.asarray(time),
-                                              puncture_charge=zero_charge, escaped_charge=zero_charge,
-                                              lapse_deleted_charge=zero_charge)
+    return static_parameters, BSSNParameters(state, jnp.asarray(time), escaped_charge=zero_charge)

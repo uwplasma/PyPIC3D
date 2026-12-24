@@ -77,11 +77,11 @@ def write_scalar_diagnostics(particles, species, fields, static, dynamic, step, 
                 write_data(f"{output_dir}/data/{name}_max.txt", dynamic.bssn_parameters.time, value)
             from PyPIC3D.relativity.spherical_symmetry import shell_charge
             bssn = dynamic.bssn_parameters
+            captured = 0. if bssn.punctures is None else jnp.sum(bssn.punctures.charge)
             for name, value in (("active_count", jnp.sum(particles.active)),
                                 ("active_charge", shell_charge(particles.active, species)),
-                                ("puncture_charge", bssn.puncture_charge),
-                                ("escaped_charge", bssn.escaped_charge),
-                                ("lapse_deleted_charge", bssn.lapse_deleted_charge)):
+                                ("puncture_charge", captured),
+                                ("escaped_charge", bssn.escaped_charge)):
                 write_data(f"{output_dir}/data/{name}.txt", bssn.time, value)
         if static.gr_work_energy_theorem and 0 < step < static.Nt:
             write_work_energy_tracker(dynamic.work_energy_tracker, output_dir)

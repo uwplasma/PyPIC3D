@@ -281,9 +281,29 @@ equation 39 of Chabonov et al. 2021).
 
 
 
-Particle deletion inside horizons
----------------------------------
+Puncture detection and charge transfer
+---------------------------------------
 
-``lapse_deleting = true`` deactivates particles where the interpolated lapse
-falls below ``lapse_threshold`` (default ``0.1``). Both PIC half-steps apply the
-static-GR checks. See :doc:`particles` for configuration.
+With ``lapse_deleting = true``, a puncture can form where
+:math:`\alpha < \mathtt{lapse\_threshold}` and :math:`\partial_i\beta^i > 0`.
+A zero shift cannot trigger detection. Once detected, a puncture persists
+through a lapse rebound. Cartesian punctures move with :math:`-\beta^i`
+and use up to ``max_punctures`` slots (default 16) on one tile and one device.
+
+Spherical Cartoon enforces one slot fixed at the origin. Detection uses the
+first physical center at :math:`r = \Delta r/2` and the reconstructed Cartesian
+shift. The transverse derivatives supply the :math:`2\beta^r/r` term in
+:math:`\partial_r\beta^r + 2\beta^r/r`.
+
+Detection runs at startup, after preparing the gauge for the first PIC
+half-step, and after the second half-step. Capture occurs at startup and
+before and after each push when particle and puncture share a CIC or TSC
+anchor. A puncture first detected at the end of a step can capture in the
+next interval. Metric rephasing preserves the particle mask.
+
+At startup the code corrects the initial displacement field once for the
+change in charge distribution. During evolution the last Esirkepov trajectory
+ends at the puncture. Previously captured charge contributes its own motion
+current only when the puncture moves. The charge density in Gauss's law and
+field output includes both surviving particles and punctures. See
+:doc:`particles` for configuration.

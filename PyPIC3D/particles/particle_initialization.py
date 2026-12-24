@@ -3,6 +3,7 @@ import jax
 import jax.numpy as jnp
 import math
 
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 from PyPIC3D.utilities.plasma_quantities import T_to_vth, vth_to_T
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
 from PyPIC3D.particles.velocity_distribution import maxwellian
@@ -332,6 +333,19 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
         vy = load_initial_velocities("initial_vy", config, toml_key, vy, N_particles)
         vz = load_initial_velocities("initial_vz", config, toml_key, vz, N_particles)
         # overwrite the initial positions and velocities of the particles if specified in the configuration, otherwise use the previously generated values
+
+        # the flat pushers need speeds below c for gamma, except non-relativistic Boris;
+        # the GR solvers read initial_v* as covariant momenta u_i, which have no such bound
+        needs_gamma = static_parameters.solver not in GR_METRIC_SOLVERS and (
+            static_parameters.relativistic or static_parameters.particle_pusher != "boris")
+        # a species read entirely from files is not checked
+        drawn = any(not isinstance(config[toml_key].get(f"initial_v{a}"), str) for a in "xyz")
+        too_fast = int(jnp.sum(~(vx**2 + vy**2 + vz**2 < dynamic_parameters.C**2))) if needs_gamma and drawn else 0
+        if too_fast:
+            raise ValueError(
+                f"Species {particle_name}: {too_fast} of {N_particles} initial velocities "
+                f"are not below c (thermal speed {float(vth):.3g}); lower the temperature, vth or drift."
+            )
 
         if "temperature" not in config[toml_key]:
             T = (mass / (3 * kb * N_particles)) * (

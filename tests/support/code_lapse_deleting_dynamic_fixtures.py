@@ -31,7 +31,7 @@ def dynamic_lapse_state(*, varying_lapse=False):
         Nx=8, Ny=1, Nz=1, x_wind=8., y_wind=1., z_wind=1.,
         x_min=0., y_min=0., z_min=0., tile_shape=(8, 1, 1),
         dt=.02, guard_cells=3, solver="dynamic_metric", metric="numerical",
-        particle_pusher="hybrid_boris_geodesic", current_deposition="GR_direct",
+        particle_pusher="hybrid_boris_geodesic", current_deposition="esirkepov",
         particle_batch_size=2,
     )
     static = static._replace(lapse_deleting=True, lapse_threshold=.1, metric_backreaction=False)

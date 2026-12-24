@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from PyPIC3D.relativity.field_state import physical_fields, physical_vector, synchronized_physical_fields
-from PyPIC3D.deposition.rho import compute_rho
+from PyPIC3D.diagnostics.static_metric import total_charge_density
 from PyPIC3D.diagnostics.fluid_quantities import compute_velocity_field
 from PyPIC3D.particles.particle_class import TiledParticles
 from PyPIC3D.utilities.grids import grid_domain_bounds
@@ -161,8 +161,9 @@ def build_field_output_map(
     Select the tiled mesh quantities written by field diagnostics.
 
     E, B, and J are the default output contract. Charge density and fluid
-    velocity are particle diagnostics and are only calculated when explicitly
-    requested.
+    velocity are only calculated when explicitly requested. For dynamical
+    lapse deletion, rho is the total physical charge density of live particles
+    and punctures.
     """
 
     dynamic_metric = getattr(static_parameters, "solver", None) in DYNAMIC_METRIC_SOLVERS
@@ -209,7 +210,7 @@ def build_field_output_map(
         field_map.update(dark_E=dark_E, dark_A=dark_A, dark_phi=dark_phi, dark_B=dark_B)
 
     if include_charge_density:
-        field_map["rho"] = compute_rho(
+        field_map["rho"] = total_charge_density(
             particles,
             species_config,
             rho,

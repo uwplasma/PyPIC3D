@@ -141,11 +141,10 @@ Supported values are:
 Inactive particles retain allocated slots for static JAX shapes but no longer
 move, push, deposit, or contribute to particle diagnostics.
 
-Lapse Deletion
-~~~~~~~~~~~~~~
+Lapse deletion and puncture capture
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``static_metric`` and ``dynamic_metric`` solvers support an additional
-interior boundary that removes particles in regions of small lapse:
+All three GR solvers accept these particle boundary settings.
 
 .. code-block:: toml
 
@@ -153,15 +152,25 @@ interior boundary that removes particles in regions of small lapse:
    lapse_deleting = true
    lapse_threshold = 0.1
 
-``lapse_deleting`` defaults to ``false`` and ``lapse_threshold`` defaults to
-``0.1``. The threshold must be finite and positive. Enabling this boundary for
-other solvers is an error. It applies to every species, including stationary
-and neutral particles, independently of the three box-boundary settings.
-Dynamic-metric PIC still requires periodic box boundaries.
+The boundary defaults to disabled. The threshold defaults to 0.1 and must be
+finite and positive. The boundary applies to every species, including
+stationary and neutral particles, independently of the box boundaries.
 
-A particle becomes inactive when the cubic Hermite interpolant of the native
-``metric.center.lapse`` at its position satisfies
-:math:`\alpha < \mathtt{lapse\_threshold}`. Equality survives.
+For ``static_metric``, a particle becomes inactive when the cubic Hermite
+interpolant of the native ``metric.center.lapse`` at its position falls below
+``lapse_threshold``. Equality survives. This removes the particle source.
+
+For ``dynamic_metric`` and ``dynamic_metric_spherical_sym``, the threshold
+controls puncture detection. Capture requires the same deposition anchor
+as an active puncture. The final trajectory deposits the particle's signed
+charge onto the puncture. This requires Esirkepov current, selected
+automatically when the current method is omitted. The initial histogram and
+particle dump show the surviving particles at the initial time, before the
+backward momentum seed. See :doc:`dynamical_relativity` for detection and timing.
+
+The old Cartoon ``puncture_charge_transfer`` key is ignored. In particular,
+setting it to ``false`` no longer disables transfer. Set ``lapse_deleting = false``
+to disable puncture capture altogether.
 
 Tiled Particle State
 --------------------

@@ -355,8 +355,8 @@ def default_parameters():
         "particle_y_bc": "periodic",
         "particle_z_bc": "periodic",
         "lapse_deleting": False,
-        "puncture_charge_transfer": False,
         "lapse_threshold": 0.1,
+        "max_punctures": 16,
         "x_bc": "periodic",
         "y_bc": "periodic",
         "z_bc": "periodic",
@@ -509,8 +509,9 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         for key, value in (("C", 1.0), ("eps", 1.0), ("mu", 1.0), ("kb", 1.0)):
             if key not in config.get("simulation_parameters", {}) and key not in config.get("dynamic_parameters", {}):
                 dynamic_config[key] = value
+        direct = spherical and not static_config["lapse_deleting"]
         for key, value in (("particle_pusher", "hybrid_boris_geodesic"),
-                           ("current_calculation", "GR_direct_deposition" if spherical else "esirkepov"), ("filter_j", "none")):
+                           ("current_calculation", "GR_direct_deposition" if direct else "esirkepov"), ("filter_j", "none")):
             if key not in config.get("simulation_parameters", {}) and key not in config.get("static_parameters", {}):
                 static_config[key] = value
     if spherical:
@@ -713,16 +714,10 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     )
     particles = particles._replace(key=jax.random.PRNGKey(int(config.get("simulation_parameters", {}).get("seed", 0))))
     particles = shard_tiled_particles(particles, static_parameters)
-    if static_parameters.lapse_deleting and not static_parameters.puncture_charge_transfer:
-        # Initial output and leapfrog histories must use the surviving ensemble.
-        active = particles.active
+    # Keep the original cloud until the dynamical solver corrects D for capture.
+    common_initial_particles = particles if dynamic_metric and static_parameters.lapse_deleting else None
+    if static_metric and static_parameters.lapse_deleting:
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
-        if static_parameters.solver == "dynamic_metric_spherical_sym":
-            from PyPIC3D.relativity.spherical_symmetry import shell_charge
-            deleted = shell_charge(active & ~particles.active, species_config)
-            bssn = dynamic_parameters.bssn_parameters
-            dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(
-                lapse_deleted_charge=bssn.lapse_deleted_charge + deleted))
     plotting_parameters = {
         **plotting_parameters,
         "particle_species_names": particle_species_names,
@@ -731,7 +726,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
 
     # positions and velocities are both at t=0 here (before the leapfrog seed),
     # so the histograms use the stored positions without a half-step shift
-    if not distributed:
+    if not distributed and common_initial_particles is None:
         plot_initial_tiled_histograms(
             particles, particle_species_names, dynamic_parameters,
             path=f"{static_parameters.output_dir}/data",
@@ -747,7 +742,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     if not distributed:
         particle_sanity_check(particles)
 
-    if plotting_parameters["dump_particles"]:
+    if plotting_parameters["dump_particles"] and common_initial_particles is None:
         write_openpmd_initial_particles(
             particles,
             static_parameters,
@@ -903,6 +898,22 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         particles, fields, dynamic_parameters = initialize_dynamical_relativity(
             particles, species_config, fields, static_parameters, dynamic_parameters,
         )
+        if common_initial_particles is not None:
+            # Save survivors with their common-time momenta, before the backward seed.
+            if spherical:
+                from PyPIC3D.relativity.spherical_symmetry import fold_particles
+                common_initial_particles = fold_particles(common_initial_particles)
+            common_initial_particles = common_initial_particles._replace(active=particles.active)
+            if not distributed:
+                plot_initial_tiled_histograms(
+                    common_initial_particles, particle_species_names, dynamic_parameters,
+                    path=f"{static_parameters.output_dir}/data")
+            if plotting_parameters["dump_particles"]:
+                write_openpmd_initial_particles(
+                    common_initial_particles, static_parameters, dynamic_parameters,
+                    static_parameters.output_dir, species_config=species_config,
+                    species_names=particle_species_names, metric=fields[6],
+                    particle_dump_stride=particle_dump_stride)
         print_bssn_constraints("Initial", particles, species_config, fields,
                                static_parameters, dynamic_parameters)
     elif static_metric:

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 from itertools import product
 
+import jax
 import jax.numpy as jnp
 
 from tests.kernel_fixtures import empty_tiled_vector
@@ -11,9 +12,11 @@ from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
 from PyPIC3D.diagnostics.static_metric import divergence, shell_continuity_error, continuity_residual
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
+from PyPIC3D.relativity.punctures import Punctures, capture_particles
+from PyPIC3D.solvers.GR_yee.time_loop import time_loop_static_metric
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
 from PyPIC3D.relativity.spherical_symmetry import (
-    build_metric, fold_particles, particle_boundary, shell_trajectory_current, charge_density,
+    build_metric, shell_current, charge_density,
     shell_integrals, shell_history_current,
 )
 
@@ -55,7 +58,8 @@ class CartoonCurrentTests(unittest.TestCase):
                     assert jnp.all(jnp.isfinite(value))
                     assert jnp.allclose(value, expected, rtol=0., atol=1.e-14)
 
-                J, _, _ = shell_trajectory_current(old, new, new, new, integer, zero, static, dynamic)
+                raw = Esirkepov_current(old, new, integer, zero, static, dynamic)
+                J = shell_current(raw, new, ~new.active, integer, static, dynamic)
                 defect = shell_continuity_error(old, new, J, integer, static, dynamic, dynamic)
                 assert defect < 5.e-15
 
@@ -79,10 +83,8 @@ class CartoonCurrentTests(unittest.TestCase):
         for shape in (1, 2):
             with self.subTest(shape=shape):
                 static = static._replace(shape_factor=shape, current_deposition="esirkepov")
-                with patch("PyPIC3D.relativity.spherical_symmetry.Esirkepov_current", wraps=Esirkepov_current) as deposit:
-                    J, captured, escaped = shell_trajectory_current(old, new, new, new, species, zero, static, dynamic)
-                deposit.assert_called_once()
-                assert captured == escaped == 0.
+                raw = Esirkepov_current(old, new, species, zero, static, dynamic)
+                J = shell_current(raw, new, jnp.zeros_like(new.active), species, static, dynamic)
                 before = charge_density(old, species, zero[0], static, dynamic)[ray]
                 after = charge_density(new, species, zero[0], static, dynamic)[ray]
                 flux = dt*4*jnp.pi*faces**2*J[0][ray]
@@ -117,77 +119,126 @@ class CartoonCurrentTests(unittest.TestCase):
             assert jnp.allclose(field[:, 1:], 0., rtol=0., atol=1.e-14)
             assert jnp.allclose(field, gather("GR_direct"), rtol=0., atol=1.e-14)
 
-    def test_opposite_sign_capture_and_escape(self):
-        static, dynamic = spherical_state()
-        static = static._replace(current_deposition="esirkepov", lapse_deleting=True,
-                                 puncture_charge_transfer=True)
-        zero = empty_tiled_vector(static, dynamic)
-        species = SpeciesConfig(jnp.array([-1., 1.]), jnp.ones(2), jnp.array([.25, .5]), jnp.ones((2,3), bool))
-        x = jnp.zeros((1,1,1,2,1,3)).at[0,0,0,:,0,0].set(jnp.array([.85, 2.38]))
-        old = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
-        # The negative shell disappears at the metric switch, before the positive shell moves.
-        pushed = old._replace(x=x.at[0,0,0,1,0,0].set(2.43), active=old.active.at[0,0,0,0,0].set(False))
-        bounded = particle_boundary(pushed, static, dynamic)
-        J, captured, escaped = shell_trajectory_current(old, pushed, bounded, bounded, species, zero, static, dynamic)
-        assert captured == -.25 and escaped == .5
-        after = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(puncture_charge=captured))
-        assert shell_continuity_error(old, bounded, J, species, static, dynamic, after) < 1.e-14
-        native = continuity_residual(old, bounded, J, species, static, dynamic, after_dynamic=after)
-        assert jnp.max(jnp.abs(native[0,0,0,4:-4,4,4])) < 1.e-10
-
-    def test_stationary_puncture_is_not_a_lost_particle(self):
-        from PyPIC3D.diagnostics.static_metric import step_diagnostics
-
-        static, dynamic = spherical_state()
-        static = static._replace(current_deposition="esirkepov", lapse_deleting=True,
-                                 puncture_charge_transfer=True)
-        dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(puncture_charge=.25))
-        x = jnp.array([.5, 0., 0.]).reshape(1,1,1,1,1,3)
-        p = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
+    def test_capture_anchor_at_origin_and_first_transition(self):
         species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
-        budget = step_diagnostics(p, p, empty_tiled_vector(static, dynamic), species, static, dynamic)
-        assert jnp.all(budget.removed_grid_charge == 0.)
+        origin = Punctures(jnp.zeros(1), jnp.zeros((1,3)), jnp.ones(1, bool))
+        for shape, dx in product((1, 2), (.01, .025, .125)):
+            with self.subTest(shape=shape, dx=dx):
+                static, dynamic = spherical_state(dx=dx)
+                static = static._replace(shape_factor=shape, lapse_deleting=True, current_deposition="esirkepov")
+                edge = .5 if shape == 1 else 1.
+                radius = dx*jnp.array([0., edge-1.e-6, edge+1.e-6, 1.6])
+                x = jnp.zeros((1,1,1,1,4,3)).at[..., 0].set(radius)
+                p = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
+                capture = jax.jit(lambda p: capture_particles(p, species, static, dynamic, origin))
+                end, tracker, owners = capture(p)
+                assert jnp.array_equal(owners.ravel(), jnp.array([0, 0, -1, -1]))
+                assert jnp.all(end.x[..., :2, :] == 0.)
+                assert tracker.charge[0] == 2.
 
-    def test_reflected_shell_transfer(self):
-        for shape, sign in product((1, 2), (-1., 1.)):
-            with self.subTest(shape=shape, sign=sign):
-                static, dynamic = spherical_state()
-                static = static._replace(current_deposition="esirkepov", shape_factor=shape,
-                                         lapse_deleting=True, puncture_charge_transfer=True)
+    def test_signed_capture_and_escape(self):
+        # One shell enters the capture cell, one frozen shell starts there,
+        # and a shell of the opposite sign escapes with partial grid overlap.
+        for shape, sign, dx in product((1, 2), (-1., 1.), (.01, .025, .125)):
+            with self.subTest(shape=shape, sign=sign, dx=dx):
+                static, dynamic = spherical_state(dx=dx)
+                static = static._replace(current_deposition="esirkepov", shape_factor=shape, lapse_deleting=True)
+                origin = Punctures(jnp.zeros(1), jnp.zeros((1,3)), jnp.ones(1, bool))
+                dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(punctures=origin))
                 zero = empty_tiled_vector(static, dynamic)
-                # Inward, outward, through the origin, many-face capture, escape, inactive slot.
-                old_r = jnp.array([.77, 1.1, .028, 1.92, 2.38, jnp.nan])
-                new_r = jnp.array([.72, 1.14, -.017, 1.9, 2.43, jnp.nan])
-                def positions(r):
-                    return jnp.stack([r, jnp.zeros_like(r), jnp.zeros_like(r)], axis=-1).reshape(1,1,1,1,6,3)
-                x = positions(old_r)
-                old = TiledParticles(x, jnp.zeros_like(x), jnp.isfinite(x[..., 0]))
-                species = SpeciesConfig(jnp.array([sign]), jnp.ones(1), jnp.array([.25]), jnp.ones((1,3), bool))
-                pushed = fold_particles(old._replace(x=positions(new_r)))
-                bounded = particle_boundary(pushed, static, dynamic)
-                end = bounded._replace(active=bounded.active.at[..., 3].set(False))
-                J, captured, escaped = shell_trajectory_current(old, pushed, bounded, end, species, zero, static, dynamic)
-                bssn = dynamic.bssn_parameters._replace(puncture_charge=captured, escaped_charge=escaped)
-                after = dynamic._replace(bssn_parameters=bssn)
+                metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+                fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), metric, (zero, zero), jnp.array(False))
                 q = sign*.25
-                assert captured == q and escaped == q
-                assert (jnp.sum(end.active)*q + captured + escaped) == jnp.sum(old.active)*q
-                ray = (0, 0, 0, slice(4, -4), 4, 4)
-                faces = (jnp.arange(24)+1)*dynamic.dx
+                species = SpeciesConfig(sign*jnp.array([1., 1., -1.]), jnp.ones(3), jnp.array([.25, .125, .5]),
+                                        jnp.ones((3,3), bool).at[1].set(False))
+                start, finish = (1.2, .4) if shape == 1 else (1.6, .8)
+                x = jnp.zeros((1,1,1,3,1,3)).at[0,0,0,:,0,0].set(dx*jnp.array([start, finish, 23.8]))
+                # Isolate the post-push transfer at small spacings. Include
+                # the pre-push capture on the binary-exact grid.
+                frozen = dx == .125
+                active = jnp.array([True, frozen, True]).reshape(x.shape[:-1])
+                old = TiledParticles(x, jnp.zeros_like(x), active)
+
+                def push(p, *args):
+                    assert not p.active[0,0,0,1,0]
+                    # Cross the outer face, retaining the physical endpoint for deposition.
+                    pushed = p.x.at[0,0,0,0,0,0].set(dx*finish).at[0,0,0,2,0,0].set(dx*24.3)
+                    return p._replace(x=pushed), p
+
+                with patch("PyPIC3D.solvers.GR_yee.time_loop.hybrid_boris_geodesic_push", push):
+                    end, result, budget, tracker, escaped, displacement = time_loop_static_metric(
+                        old, species, fields, static, dynamic, punctures=origin, return_diagnostics=True,
+                        return_displacement=True, return_escaped_charge=True)
+                assert not jnp.any(end.active)
+                assert jnp.all(end.x[old.active & (x[...,0] < dx*2)] == 0.)
+                assert tracker.charge[0] == q + frozen*q/2 and escaped == -2*q
+                assert tracker.charge[0] + escaped == -q + frozen*q/2
+                assert not budget.invalid_push and jnp.sum(budget.absorbed_charge) == escaped
+                assert jnp.isclose(displacement, .8, rtol=0., atol=1.e-14)
+                after = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(
+                    punctures=tracker, escaped_charge=escaped))
+                ray = (0,0,0,slice(4,-4),4,4)
+                faces = (jnp.arange(24)+1)*dx
+                J = result[2]
                 flux = 4*jnp.pi*faces**2*J[0][ray]*dynamic.dt
-                assert jnp.allclose(flux[13:17], -q, rtol=0., atol=5.e-15)
-                # At 2.38, CIC leaves 0.7 on the grid. TSC loses 0.5 * 0.8**2.
+                # TSC fractions at 1.6 dx are (.08, .74, .18). The frozen
+                # shell at .8 dx moves its remaining .32 across face one.
+                expected = [-.7*q, 0.] if shape == 1 else [-.92*q - frozen*.32*q/2, -.18*q]
+                assert jnp.allclose(flux[:2], jnp.array(expected), rtol=0., atol=1.e-14), flux
                 retained = .7 if shape == 1 else .68
-                assert jnp.isclose(flux[-1], retained*q, rtol=0., atol=5.e-15)
+                assert jnp.isclose(flux[-1], retained*escaped, rtol=0., atol=1.e-14)
                 assert J[0][0,0,0,3,4,4] == 0.
                 defect = shell_continuity_error(old, end, J, species, static, dynamic, after)
                 residual = continuity_residual(old, end, J, species, static, dynamic, after_dynamic=after)[ray]
                 volume = (4*jnp.pi/3)*jnp.diff(faces**3, prepend=0.)
                 native = jnp.max(jnp.abs(residual*volume*dynamic.dt))
-                assert defect < 5.e-15 and native < 1.e-14, (shape, q, defect, native)
-                empty = end._replace(active=jnp.zeros_like(end.active))
-                density = charge_density(empty, species, zero[0], static, after)[ray]
-                assert jnp.isclose(jnp.sum(volume*density), q, rtol=0., atol=5.e-15)
-                assert jnp.all(density[1:] == 0.)
-                J, captured, escaped = shell_trajectory_current(empty, empty, empty, empty, species, zero, static, after)
-                assert captured == 0. and escaped == 0. and all(jnp.all(v == 0.) for v in J)
+                assert defect < 1.e-14 and native < 1.e-14, (defect, native)
+
+    def test_reflection_and_escape_without_capture_or_diagnostics(self):
+        static, dynamic = spherical_state()
+        static = static._replace(current_deposition="esirkepov")
+        zero = empty_tiled_vector(static, dynamic)
+        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), metric, (zero, zero), jnp.array(False))
+        species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
+        x = jnp.zeros((1,1,1,1,3,3)).at[..., 0].set(jnp.array([.028, 2.38, jnp.nan]))
+        old = TiledParticles(x, jnp.zeros_like(x), jnp.isfinite(x[..., 0]))
+        pushed = old._replace(x=x.at[..., 0].set(jnp.array([-.017, 2.43, jnp.nan])))
+        for shape in (1, 2):
+            static = static._replace(shape_factor=shape)
+            with patch("PyPIC3D.solvers.GR_yee.time_loop.hybrid_boris_geodesic_push", return_value=(pushed, old)):
+                end, result, escaped = time_loop_static_metric(
+                    old, species, fields, static, dynamic, return_escaped_charge=True)
+            assert jnp.array_equal(end.active.ravel(), jnp.array([True, False, False]))
+            assert jnp.isclose(end.x.ravel()[0], .017, rtol=0., atol=1.e-15)
+            assert escaped == 1.
+            assert shell_continuity_error(old, end, result[2], species, static, dynamic, dynamic) < 2.e-14
+
+    def test_stationary_puncture_charge_on_nonflat_grid(self):
+        from PyPIC3D.diagnostics.output_adapters import build_field_output_map
+
+        static, dynamic = spherical_state()
+        static = static._replace(current_deposition="esirkepov", lapse_deleting=True)
+        origin = Punctures(jnp.array([-.25]), jnp.zeros((1,3)), jnp.ones(1, bool))
+        bssn = dynamic.bssn_parameters
+        state = bssn.state._replace(conformal_factor=.8*bssn.state.conformal_factor)
+        dynamic = dynamic._replace(bssn_parameters=bssn._replace(state=state, punctures=origin))
+        zero = empty_tiled_vector(static, dynamic)
+        metric = build_metric(state, static, dynamic)
+        fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), metric, (zero, zero), jnp.array(False))
+        x = jnp.zeros((1,1,1,1,1,3))
+        p = TiledParticles(x, x, jnp.zeros(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
+        end, result, budget, tracker, escaped = time_loop_static_metric(
+            p, species, fields, static, dynamic, punctures=origin, return_diagnostics=True, return_escaped_charge=True)
+        assert escaped == 0. and tracker.charge[0] == -.25
+        assert jnp.all(budget.removed_grid_charge == 0.)
+        assert all(jnp.all(v == 0.) for v in result[2])
+        assert jnp.all(charge_density(end, species, zero[0], static, dynamic) == 0.)
+        fields = fields[:7] + ((zero, zero, zero, dynamic.dt/2), fields[8])
+        output = build_field_output_map(fields, end, species, static, dynamic, include_charge_density=True)
+        ray = (0,0,0,slice(4,-4),4,4)
+        volume = 4*jnp.pi/3*jnp.diff((jnp.arange(25)*dynamic.dx)**3)
+        Q = output["rho"][ray]*metric.center.sqrt_gamma[ray]*volume
+        assert jnp.isclose(Q[0], -.25, rtol=0., atol=1.e-14)
+        assert jnp.all(Q[1:] == 0.)

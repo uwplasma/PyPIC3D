@@ -49,9 +49,18 @@ def time_loop_dynamical_relativity(
     ``return_diagnostics=True`` appends the maximum native continuity residual
     for each PIC half-step and the largest displacement in cell units.
     Spherical Esirkepov checks both Cartesian and folded radial motion.
+    Cartesian punctures advect with -beta during each half-step. The Cartoon
+    puncture stays at the origin. Both receive charge at trajectory endpoints.
     """
     bssn = dynamic_parameters.bssn_parameters
     dt, time = dynamic_parameters.dt, bssn.time
+    tracking_punctures = static_parameters.lapse_deleting
+    punctures = bssn.punctures if tracking_punctures else None
+    if tracking_punctures:
+        from PyPIC3D.relativity.punctures import discover_punctures
+
+        if punctures is None:
+            raise ValueError("Initialize dynamical lapse deletion before evolving punctures")
     evolution_parameters = static_parameters.bssn_evolution_parameters
     spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
     shell_method = spherical and static_parameters.current_deposition == "esirkepov"
@@ -84,15 +93,17 @@ def time_loop_dynamical_relativity(
             return prepare_state(state)
         return enforce_algebraic_constraints(state)
 
-    interval_start = particles
     state = prepare_geometry(bssn.state, time)
-    if spherical:
-        dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(state=state))
     # Usually this is the previously stored metric. Boundary/gauge callbacks
     # can change it, so align retained histories before the first PIC step.
     metric = build_bssn_metric(state, static_parameters, dynamic_parameters)
+    if tracking_punctures:
+        punctures = discover_punctures(punctures, state, static_parameters, dynamic_parameters, metric=metric)
+        bssn = bssn._replace(punctures=punctures)
+    dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(state=state))
     particles, fields = rephase_pic_state(
         particles, species_config, fields, metric, static_parameters, dynamic_parameters,
+        punctures=punctures,
     )
 
     if static_parameters.gr_work_energy_theorem:
@@ -104,54 +115,51 @@ def time_loop_dynamical_relativity(
         # Later intervals retain their previous endpoint, including any error
         # from a discontinuous user callback rather than resetting the budget.
         def prepared_baseline(_):
-            prepared = dynamic_parameters._replace(bssn_parameters=bssn._replace(state=state))
-            sample = sample_energy(particles, species_config, fields, static_parameters, prepared)
+            sample = sample_energy(particles, species_config, fields, static_parameters, dynamic_parameters)
             return start_tracker(sample, static_parameters.gr_work_energy_reference)
 
         tracker = jax.lax.cond(dynamic_parameters.work_energy_tracker.steps == 0,
                                prepared_baseline, lambda _: dynamic_parameters.work_energy_tracker, None)
 
-    # First PIC half-step with the initial metric. Retain the incoming
-    # history to reconstruct B at the new particle position time.
-    def pic_half(before_particles, particles, fields, dynamic):
+    def pic_half(particles, fields, dynamic):
+        # Keep the original endpoint charges and history for continuity and synchronized B.
+        b = dynamic.bssn_parameters
         previous_D, previous_B, _, h, absorber = fields[7]
         pic = dynamic._replace(dt=h)
         pic_fields = fields[:7] + ((previous_D, previous_B), fields[8])
         result = time_loop_static_metric(
             particles, species_config, pic_fields, static_parameters, pic,
-            shell_start=before_particles if spherical else None,
-            absorber=absorber, return_displacement=return_diagnostics)
+            punctures=b.punctures, absorber=absorber, return_escaped_charge=spherical,
+            return_displacement=return_diagnostics)
         after, advanced = result[:2]
+        if tracking_punctures:
+            b = b._replace(punctures=result[2])
         if spherical:
-            captured, escaped, deleted = result[-1]
-            b = dynamic.bssn_parameters
-            dynamic = dynamic._replace(bssn_parameters=b._replace(
-                puncture_charge=b.puncture_charge + captured, escaped_charge=b.escaped_charge + escaped,
-                lapse_deleted_charge=b.lapse_deleted_charge + deleted))
+            escaped = result[3] if tracking_punctures else result[2]
+            b = b._replace(escaped_charge=b.escaped_charge + escaped)
+        dynamic = dynamic._replace(bssn_parameters=b)
         common_B = synchronized_magnetic_field(fields, advanced, static_parameters, pic)
         history = (*advanced[7], common_B, h, absorber)
         advanced = advanced[:7] + (history, advanced[8])
         if return_diagnostics:
             from PyPIC3D.diagnostics.static_metric import continuity_residual
-            # Include a lapse loss at the geometry switch in the raw residual.
-            old = before_particles if spherical else particles
-            residual = continuity_residual(old, after, advanced[2], species_config, static_parameters, pic,
+            residual = continuity_residual(particles, after, advanced[2], species_config, static_parameters, pic,
                                            after_dynamic=dynamic)
             g = static_parameters.guard_cells
             native = jnp.max(jnp.abs(residual[..., g:-g, g:-g, g:-g]))
             shell = yee_charge = 0.
             if shell_method:
                 from PyPIC3D.diagnostics.static_metric import shell_continuity_error
-                shell = shell_continuity_error(old, after, advanced[2], species_config, static_parameters, pic, dynamic)
+                shell = shell_continuity_error(particles, after, advanced[2], species_config, static_parameters, pic, dynamic)
                 # Convert the native residual to charge before taking its maximum.
                 edges = jnp.arange(static_parameters.tile_shape[0]+1)*pic.dx
                 volume = 4*jnp.pi/3*jnp.diff(edges**3)
                 yee_charge = jnp.max(jnp.abs(residual[0, 0, 0, g:-g, g, g]*volume*h))
-            return after, advanced, dynamic, (result[2], native, shell, yee_charge)
+            return after, advanced, dynamic, (result[-1], native, shell, yee_charge)
         return after, advanced, dynamic, ()
 
     particles, fields, dynamic_parameters, first = pic_half(
-        interval_start, particles, fields, dynamic_parameters)
+        particles, fields, dynamic_parameters)
     bssn = dynamic_parameters.bssn_parameters
 
     midpoint_particles = synchronize_particles(
@@ -216,17 +224,21 @@ def time_loop_dynamical_relativity(
     if spherical:
         dynamic_parameters = dynamic_parameters._replace(
             bssn_parameters=bssn._replace(state=final_state, time=time + dt))
-    interval_start = particles
     particles, fields = rephase_pic_state(
         particles, species_config, fields, metric, static_parameters, dynamic_parameters,
-        synchronized_particles=midpoint_particles,
+        synchronized_particles=midpoint_particles, punctures=bssn.punctures,
     )
 
     # Second PIC half-step with the updated metric and corrected histories.
     particles, fields, dynamic_parameters, second = pic_half(
-        interval_start, particles, fields, dynamic_parameters)
-    dynamic_parameters = dynamic_parameters._replace(
-        bssn_parameters=dynamic_parameters.bssn_parameters._replace(state=final_state, time=time + dt))
+        particles, fields, dynamic_parameters)
+    # Compare punctures to the new geometry only once both are at t + dt.
+    bssn = dynamic_parameters.bssn_parameters._replace(state=final_state, time=time + dt)
+    if tracking_punctures:
+        punctures = discover_punctures(bssn.punctures, final_state, static_parameters, dynamic_parameters,
+                                       metric=metric)
+        bssn = bssn._replace(punctures=punctures)
+    dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn)
     if static_parameters.gr_work_energy_theorem:
         sample = sample_energy(particles, species_config, fields, static_parameters, dynamic_parameters)
         dynamic_parameters = dynamic_parameters._replace(

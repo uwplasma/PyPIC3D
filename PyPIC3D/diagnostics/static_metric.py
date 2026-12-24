@@ -1,9 +1,9 @@
 """Finite-difference constraints and radial particle/charge budgets."""
 
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
 from typing import NamedTuple
 import jax
 import jax.numpy as jnp
+from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
 from PyPIC3D.utilities.grids import grid_domain_bounds
 from PyPIC3D.boundary_conditions.grid_and_stencil import BC_ABSORBING, BC_CONDUCTING
 
@@ -18,32 +18,39 @@ def divergence(vector, dynamic, *, forward=False):
     return result
 
 
-def electromagnetic_constraints(particles, species, fields, static, dynamic):
-    """Densitized Gauss residuals, with charge on C and magnetic divergence on V."""
+def total_charge_density(particles, species, template, static, dynamic):
+    """Coordinate charge on C nodes, including the tracker at this endpoint."""
     from PyPIC3D.deposition.rho import compute_rho
 
-    charge = compute_rho(particles, species, fields[3], static, dynamic)
+    charge = compute_rho(particles, species, template, static, dynamic)
+    if static.solver in DYNAMIC_METRIC_SOLVERS and static.lapse_deleting:
+        from PyPIC3D.relativity.punctures import puncture_charge_density
+        charge += puncture_charge_density(dynamic.bssn_parameters.punctures, template, static, dynamic)
+    return charge
+
+
+def electromagnetic_constraints(particles, species, fields, static, dynamic):
+    """Densitized Gauss residuals, with charge on C and magnetic divergence on V."""
+    charge = total_charge_density(particles, species, fields[3], static, dynamic)
     magnetic = fields[7][2] if static.solver in DYNAMIC_METRIC_SOLVERS else fields[1]
     return divergence(fields[0], dynamic) - 4 * jnp.pi * charge, divergence(magnetic, dynamic, forward=True)
 
 
 def continuity_residual(old, new, current, species, static, dynamic, *, after_dynamic=None):
     """Native continuity residual for one actual PIC interval, before averaging."""
-    from PyPIC3D.deposition.rho import compute_rho
     template = jnp.zeros_like(current[0])
-    before = compute_rho(old, species, template, static, dynamic)
-    after = compute_rho(new, species, template, static, dynamic if after_dynamic is None else after_dynamic)
+    before = total_charge_density(old, species, template, static, dynamic)
+    after = total_charge_density(new, species, template, static, dynamic if after_dynamic is None else after_dynamic)
     return (after - before)/dynamic.dt + divergence(current, dynamic)
 
 
 def shell_continuity_error(old, new, current, species, static, dynamic, after_dynamic):
     """Maximum shell-integrated charge defect in a PIC half-step, including puncture charge."""
-    from PyPIC3D.deposition.rho import compute_rho
     g, nr = static.guard_cells, static.tile_shape[0]
     ray = (0, 0, 0, slice(g, g+nr), g, g)
     template = jnp.zeros_like(current[0])
-    before = compute_rho(old, species, template, static, dynamic)[ray]
-    after = compute_rho(new, species, template, static, after_dynamic)[ray]
+    before = total_charge_density(old, species, template, static, dynamic)[ray]
+    after = total_charge_density(new, species, template, static, after_dynamic)[ray]
     edges = jnp.arange(nr+1)*dynamic.dx
     volume = (4*jnp.pi/3)*jnp.diff(edges**3)
     flux = 4*jnp.pi*edges[1:]**2*current[0][ray]
@@ -147,8 +154,7 @@ def step_diagnostics(old, new, current, species, static, dynamic):
     charges = counts*(species.charge*species.weight)[None, :]
     lost = new._replace(active=low | high)
     # Only the escaping cloud contributes here, never the stationary puncture.
-    cloud = static._replace(puncture_charge_transfer=False) if spherical else static
-    rho = compute_rho(lost, species, jnp.zeros_like(current[0]), cloud, dynamic)
+    rho = compute_rho(lost, species, jnp.zeros_like(current[0]), static, dynamic)
     weights = node_weights(static, rho)
     removed = rho*weights*dynamic.dx*dynamic.dy*dynamic.dz
     flux = current[0]*dynamic.dy*dynamic.dz

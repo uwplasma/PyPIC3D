@@ -37,10 +37,9 @@ shape_factor = 2
 current_calculation = "esirkepov"
 filter_j = "none"
 
-# Transfer the last shell charge to the stationary puncture on capture.
+# Deposit captured shells at the stationary origin using their final trajectory.
 lapse_deleting = true
 lapse_threshold = 0.1
-puncture_charge_transfer = true
 
 [plotting]
 plotting_interval = 400     # 0.5 M, including t = 0 and t = 80 M

@@ -43,127 +43,100 @@ class SphericalCouplingTests(unittest.TestCase):
             assert jnp.allclose(displacement[0][0, 0, 0, 4:-4, 4, 4], profile, rtol=0., atol=1.e-12)
         assert all(jnp.all(component == 0.) for component in fields[1])
 
-    def test_neutral_lapse_deletion_at_startup_and_updated_geometry(self):
-        from PyPIC3D.relativity.spherical_symmetry import compact_field, shell_integrals
+    def test_central_detection_uses_transverse_shift_derivatives_and_latches(self):
+        from JAX_BSSN.evolution.derivatives import divergence_3d
+        from PyPIC3D.relativity.punctures import initialize_punctures, discover_punctures
+        from PyPIC3D.relativity.spherical_symmetry import build_metric, compact_field
+
         static, dynamic = spherical_state()
-        static = static._replace(lapse_deleting=True)
-        r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
-        initial_lapse = compact_field(.06 + .2*r*r)
-        final_lapse = compact_field(.035 + .13*r*r)
+        static = static._replace(lapse_deleting=True, current_deposition="esirkepov")
+        r = (jnp.arange(24)+.5)*dynamic.dx
+        flat = dynamic.bssn_parameters.state
+        origin = initialize_punctures(flat, static, dynamic, metric=build_metric(flat, static, dynamic))
+        assert origin.active.shape == (1,) and not origin.active[0]
+        for a, alpha, expected in [(0., .05, False), (-.1, .05, False), (.1, .1, False),
+                                   (.1, .5, False), (.1, .05, True)]:
+            shift = compact_field(jnp.stack((a*r, 0.*r, 0.*r)))
+            state = flat._replace(lapse=alpha*flat.lapse, shift=shift)
+            metric = build_metric(state, static, dynamic)
+            beta = jnp.moveaxis(metric.center.shift[0,0,0], -1, 0)
+            div = divergence_3d(beta, dynamic.dx)[4,4,4]
+            assert jnp.isclose(div, 3*a, rtol=0., atol=1.e-13), div
+            origin = discover_punctures(origin, state, static, dynamic, metric=metric)
+            assert bool(origin.active[0]) == expected
+        origin = discover_punctures(origin, flat, static, dynamic, metric=build_metric(flat, static, dynamic))
+        assert origin.active[0] and jnp.all(origin.position == 0.)
+
+    def test_initial_transfer_and_escape_correct_D_once(self):
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+        from PyPIC3D.relativity.dynamical_relativity import rephase_pic_state
+
+        static, dynamic = spherical_state()
+        static = static._replace(lapse_deleting=True, current_deposition="esirkepov", metric_backreaction=False)
+        r = (jnp.arange(24)+.5)*dynamic.dx
         bssn = dynamic.bssn_parameters
-        dynamic = dynamic._replace(bssn_parameters=bssn._replace(state=bssn.state._replace(lapse=initial_lapse)))
-        radius = jnp.array((.15, .55, .95))
-        x = jnp.stack((radius, 0.*radius, 0.*radius), axis=-1).reshape(1, 1, 1, 1, 3, 3)
+        shift = compact_field(jnp.stack((.05*r, 0.*r, 0.*r)))
+        state = bssn.state._replace(lapse=.05*bssn.state.lapse, shift=shift)
+        x = jnp.zeros((1,1,1,1,3,3)).at[..., 0].set(jnp.array([.08, .35, 2.42]))
         particles = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
-        species = SpeciesConfig(jnp.array([0.]), jnp.array([1.]), jnp.array([1.e-6]), jnp.ones((1, 3), bool))
+        q = -.002
+        species = SpeciesConfig(jnp.array([q]), jnp.ones(1), jnp.ones(1), jnp.zeros((1,3), bool))
         zero = empty_tiled_vector(static, dynamic)
         fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
-        particles, fields, dynamic = initialize_dynamical_relativity(particles, species, fields, static, dynamic)
-        assert jnp.array_equal(particles.active.ravel(), jnp.array([False, True, True]))
+        ray = (0,0,0,slice(4,-4),4,4)
+        for detected in (False, True):
+            initial = state if detected else state._replace(shift=bssn.state.shift)
+            d = dynamic._replace(bssn_parameters=bssn._replace(state=initial))
+            p, f, d = initialize_dynamical_relativity(particles, species, fields, static, d)
+            tracker = d.bssn_parameters.punctures
+            assert jnp.array_equal(p.active.ravel(), jnp.array([not detected, True, False]))
+            assert tracker.charge[0] == (q if detected else 0.)
+            assert d.bssn_parameters.escaped_charge == q
+            # At .8 dx, TSC puts .32 in shell two. At 24.2 dx the
+            # escaping shape still has .32 in the last physical shell.
+            expected = jnp.zeros(24).at[-1].set(-.32*q)
+            if detected:
+                expected = expected.at[0].set(.32*q)
+            _, rephased = rephase_pic_state(p, species, f, f[6], static, d, punctures=tracker)
+            for result in (f, rephased):
+                assert jnp.allclose((r+.5*dynamic.dx)**2*result[0][0][ray], expected, rtol=0., atol=1.e-14)
+                assert all(jnp.all(value == 0.) for value in result[2])
 
-        def gauge(state, time):
-            lapse = jnp.where(time >= 1.5*dynamic.dt, initial_lapse,
-                              jnp.where(time < .5*dynamic.dt, initial_lapse, final_lapse))
-            return lapse, state.shift, jnp.zeros_like(lapse), jnp.zeros_like(state.shift)
-
-        step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(
-            p, species, f, static, d, prescribed_gauge=gauge))
-        for _ in range(2):
-            particles, fields, dynamic = step(particles, fields, dynamic)
-            assert jnp.array_equal(particles.active.ravel(), jnp.array([False, False, True]))
-            mass = particles.active * (species.mass*species.weight)[:, None]
-            retained = shell_integrals(particles.x[..., 0].ravel(), mass.ravel(),
-                                       static.tile_shape[0], dynamic.dx, static.shape_factor)
-            assert jnp.isclose(jnp.sum(retained), 1.e-6, rtol=1.e-12, atol=0.)
-            assert all(jnp.all(v == 0.) for v in fields[0])
-            assert all(jnp.all(jnp.isfinite(v)) for v in jax.tree.leaves((particles, fields, dynamic)))
-
-    def test_charged_lapse_capture_at_startup_and_geometry_switch(self):
+    def test_discovery_after_second_half_and_capture_on_next_interval(self):
         from PyPIC3D.relativity.spherical_symmetry import compact_field
 
         static, dynamic = spherical_state()
-        static = static._replace(lapse_deleting=True, puncture_charge_transfer=True,
-                                 current_deposition="esirkepov", metric_backreaction=False)
-        r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
-        initial_lapse = compact_field(.06 + .2*r**2)
-        final_lapse = compact_field(jnp.full_like(r, .05))
-        bssn = dynamic.bssn_parameters
-        dynamic = dynamic._replace(bssn_parameters=bssn._replace(state=bssn.state._replace(lapse=initial_lapse)))
-        x = jnp.array([[.35, 0., 0.], [1.55, 0., 0.]]).reshape(1,1,1,1,2,3)
+        static = static._replace(lapse_deleting=True, current_deposition="esirkepov", metric_backreaction=False)
+        r = (jnp.arange(24)+.5)*dynamic.dx
+        shift = compact_field(jnp.stack((.05*r, 0.*r, 0.*r)))
+        dt = dynamic.dt
+        x = jnp.zeros((1,1,1,1,2,3)).at[..., 0].set(jnp.array([.08, .35]))
         particles = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
-        q = -1.e-5
+        q = -.002
         species = SpeciesConfig(jnp.array([q]), jnp.ones(1), jnp.ones(1), jnp.zeros((1,3), bool))
         zero = empty_tiled_vector(static, dynamic)
         fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
         particles, fields, dynamic = initialize_dynamical_relativity(particles, species, fields, static, dynamic)
-        assert jnp.array_equal(particles.active.ravel(), jnp.array([False, True]))
-        assert dynamic.bssn_parameters.puncture_charge == q
-        # r=.2 lies inside the first deletion site and outside the puncture shape.
-        assert jnp.isclose(.2**2*fields[0][0][0,0,0,5,4,4], q, rtol=1.e-12, atol=0.)
-        assert jnp.all(fields[2][0] == 0.)
 
         def gauge(state, time):
-            lapse = jnp.where(time < .5*dt, initial_lapse, final_lapse)
-            return lapse, state.shift, jnp.zeros_like(lapse), jnp.zeros_like(state.shift)
+            lapse = jnp.full_like(state.lapse, jnp.where((time >= dt/2) & (time < 1.5*dt), .05, 1.))
+            return lapse, shift, jnp.zeros_like(lapse), jnp.zeros_like(shift)
 
-        dt = dynamic.dt
         step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(
             p, species, f, static, d, prescribed_gauge=gauge, return_diagnostics=True))
-        particles, fields, dynamic, diag = step(particles, fields, dynamic)
-        assert not jnp.any(particles.active)
-        assert dynamic.bssn_parameters.lapse_deleted_charge == 0.
-        assert dynamic.bssn_parameters.puncture_charge == 2*q
-        assert dynamic.bssn_parameters.escaped_charge == 0.
-        # The second charge was stationary at r=1.55. Its transfer alone crosses r=1.
-        face = (0,0,0,13,4,4)
-        assert jnp.isclose(fields[0][0][face], q, rtol=1.e-12, atol=0.)
-        assert jnp.isclose(-4*jnp.pi*(dt/2)*fields[2][0][face], q, rtol=1.e-12, atol=0.)
-        assert max(diag["shell_charge_error"]) < 1.e-18
-        assert max(diag["yee_charge_error"]) < 1.e-18
-        assert max(diag["continuity"]) < 1.e-12
-        assert diag["max_cell_displacement"] == 0.
-        particles, fields, dynamic, diag = step(particles, fields, dynamic)
-        assert dynamic.bssn_parameters.puncture_charge == 2*q
-        assert jnp.all(fields[2][0] == 0.)
-        assert jnp.isclose(fields[0][0][face], q, rtol=1.e-12, atol=0.)
-        assert max(diag["continuity"]) == 0.
-
-    def test_lapse_sink_records_both_metric_switches(self):
-        from PyPIC3D.relativity.spherical_symmetry import compact_field
-
-        static, dynamic = spherical_state()
-        static = static._replace(lapse_deleting=True, current_deposition="esirkepov",
-                                 metric_backreaction=False)
-        r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
-        first = compact_field(.06 + .2*r**2)
-        second = compact_field(jnp.full_like(r, .05))
-        dt = dynamic.dt
-
-        def gauge(state, time):
-            lapse = jnp.where(time < .5*dt, first, second)
-            return lapse, state.shift, jnp.zeros_like(lapse), jnp.zeros_like(state.shift)
-
-        x = jnp.array([[.35, 0., 0.], [1.55, 0., 0.]]).reshape(1,1,1,1,2,3)
-        particles = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
-        species = SpeciesConfig(jnp.array([-1.]), jnp.ones(1), jnp.array([.25]), jnp.zeros((1,3), bool))
-        zero = empty_tiled_vector(static, dynamic)
-        fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
-        particles, fields, dynamic = initialize_dynamical_relativity(particles, species, fields, static, dynamic)
-        step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(
-            p, species, f, static, d, prescribed_gauge=gauge, return_diagnostics=True))
-
-        particles, fields, dynamic, diag = step(particles, fields, dynamic)
-        assert not jnp.any(particles.active)
-        assert min(diag["continuity"]) > 0., diag
-        assert min(diag["shell_charge_error"]) > 0., diag
-        assert jnp.allclose(jnp.array(diag["yee_charge_error"]), jnp.array(diag["shell_charge_error"]),
-                            rtol=0., atol=1.e-14)
-        assert dynamic.bssn_parameters.lapse_deleted_charge == -.5
-        assert dynamic.bssn_parameters.puncture_charge == dynamic.bssn_parameters.escaped_charge == 0.
-        assert jnp.all(fields[2][0] == 0.)
-        _, _, dynamic, diag = step(particles, fields, dynamic)
-        assert dynamic.bssn_parameters.lapse_deleted_charge == -.5
-        assert max(diag["shell_charge_error"]) == 0.
+        for n in range(3):
+            particles, fields, dynamic, diagnostics = step(particles, fields, dynamic)
+            tracker = dynamic.bssn_parameters.punctures
+            assert tracker.active[0] and jnp.all(tracker.position == 0.)
+            assert jnp.array_equal(particles.active.ravel(), jnp.array([n == 0, True]))
+            assert tracker.charge[0] == (0. if n == 0 else q)
+            assert dynamic.bssn_parameters.escaped_charge == 0.
+            assert diagnostics["max_cell_displacement"] == 0.
+            for key in ("shell_charge_error", "yee_charge_error"):
+                assert len(diagnostics[key]) == 2
+                assert jnp.all(jnp.asarray(diagnostics[key]) < 1.e-14)
+            assert jnp.all(jnp.isfinite(jnp.asarray(diagnostics["continuity"])))
+            assert all(jnp.all(component == 0.) for component in fields[2])
 
     def test_shell_current_history_under_uniform_lapse_change(self):
         from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric, rephase_pic_state
@@ -277,12 +250,15 @@ class SphericalCouplingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config = {"simulation_parameters": {
                 "solver": "dynamic_metric_spherical_sym", "output_dir": directory,
-                "particle_x_bc": "absorbing", "lapse_deleting": True,
+                "particle_x_bc": "absorbing", "lapse_deleting": True, "max_punctures": 8,
                 "Nx": 24, "x_wind": 2.4, "Nt": 1, "dt": .01}}
             loop, particles, fields, static, dynamic, *_ = initialize_simulation(config)
             assert loop is time_loop_dynamical_relativity
             assert static.solver == "dynamic_metric_spherical_sym"
-            assert static.current_deposition == "GR_direct"
+            assert static.current_deposition == "esirkepov"
+            from PyPIC3D.utilities.parameters import static_parameters_for_output
+            assert static.max_punctures == static_parameters_for_output(static)["max_punctures"] == 1
+            assert dynamic.bssn_parameters.punctures.active.shape == (1,)
             assert static.particle_boundary_conditions == (2, 0, 0)
             assert static.lapse_deleting and static.lapse_threshold == .1
             assert dynamic.bssn_parameters.state.lapse.shape == (28, 1, 1)
@@ -293,14 +269,15 @@ class SphericalCouplingTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             params = dict(solver="dynamic_metric_spherical_sym", output_dir=directory,
-                          particle_x_bc="absorbing", Nx=24, x_wind=2.4, Nt=1, dt=.01, lapse_deleting=True)
+                          particle_x_bc="absorbing", Nx=24, x_wind=2.4, Nt=1, dt=.01, lapse_deleting=False)
+            _, _, _, static, *_ = initialize_simulation({"simulation_parameters": params.copy()})
+            assert static.current_deposition == "GR_direct"
             for method, expected in (("GR_direct_deposition", "GR_direct"), ("esirkepov", "esirkepov")):
                 params.update(current_calculation=method)
                 _, _, _, static, *_ = initialize_simulation({"simulation_parameters": params.copy()})
                 assert static.current_deposition == expected
             for invalid in (dict(current_calculation="cartoon_esirkepov"),
-                            dict(current_calculation="GR_direct_deposition", puncture_charge_transfer=True),
-                            dict(lapse_deleting=False, puncture_charge_transfer=True),
+                            dict(current_calculation="GR_direct_deposition", lapse_deleting=True),
                             dict(filter_j="digital")):
                 with self.assertRaises(ValueError):
                     initialize_simulation({"simulation_parameters": {**params, **invalid}})
@@ -311,7 +288,7 @@ class SphericalCouplingTests(unittest.TestCase):
         from PyPIC3D.solvers.GR_yee import time_loop
 
         static, dynamic = spherical_state()
-        static = static._replace(lapse_deleting=True, metric_backreaction=False)
+        static = static._replace(metric_backreaction=False)
         r = (jnp.arange(24) + .5)*dynamic.dx
         bssn = dynamic.bssn_parameters
         state = bssn.state._replace(lapse=compact_field(.06 + .2*r**2))
@@ -323,33 +300,57 @@ class SphericalCouplingTests(unittest.TestCase):
         fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
         p, fields, d = initialize_dynamical_relativity(p, species, fields, static, dynamic)
         frozen = fields[:7] + (fields[7][:2], fields[8])
-        # One lapse loss, one escape, one invalid momentum and one padded lane.
+        # One low-lapse survivor, one escape, one invalid momentum and one padded lane.
         end = p._replace(x=x.at[..., 0].set(jnp.array([.42, 2.42, .75, jnp.nan])),
                          u=p.u.at[..., 2, 0].set(jnp.inf))
         with patch.object(time_loop, "hybrid_boris_geodesic_push", return_value=(end, p)):
             for method in ("GR_direct", "esirkepov"):
                 for report in (False, True):
                     result = time_loop_static_metric(p, species, frozen, static._replace(current_deposition=method),
-                                                     d, shell_start=p, return_displacement=report)
-                    assert jnp.array_equal(result[0].active.ravel(), jnp.array([False, False, True, False]))
-                    assert result[-1] == (0., .5, .5)
+                                                     d, return_escaped_charge=True, return_displacement=report)
+                    assert jnp.array_equal(result[0].active.ravel(), jnp.array([True, False, True, False]))
+                    assert result[2] == .5
                     if report:
-                        assert jnp.isnan(result[2])
+                        assert jnp.isnan(result[3])
 
-    def test_direct_startup_counts_early_lapse_deletion_once(self):
-        from PyPIC3D.initialization import initialize_simulation
+    def test_initial_outputs_use_common_time_survivors_and_dump_stride(self):
+        from unittest.mock import patch
+        from PyPIC3D.initialization import initialize_simulation, load_particles_from_toml
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+
+        _, dynamic = spherical_state()
+        r = (jnp.arange(24)+.5)*dynamic.dx
+        shift = compact_field(jnp.stack((.05*r, 0.*r, 0.*r)))
+        flat = dynamic.bssn_parameters.state
+        state = flat._replace(lapse=.05*flat.lapse, shift=shift)
+
+        def load(*args):
+            p, species, names, metadata = load_particles_from_toml(*args)
+            x = jnp.zeros_like(p.x).at[..., :4, 0].set(jnp.array([.02, -.35, .65, 2.42]))
+            u = jnp.zeros_like(p.u).at[..., 0].set(.2)
+            return p._replace(x=x, u=u), species, names, metadata
 
         with tempfile.TemporaryDirectory() as directory:
             config = {"simulation_parameters": dict(
                 solver="dynamic_metric_spherical_sym", output_dir=directory,
-                Nx=24, x_wind=2.4, Nt=1, dt=.01, particle_x_bc="absorbing",
-                lapse_deleting=True, lapse_threshold=1.1),
+                Nx=24, x_wind=2.4, Nt=1, dt=.01, particle_x_bc="absorbing", lapse_deleting=True),
                 "particle1": dict(name="dust", N_particles=4, charge=.5, mass=1.,
-                                  weight=.25, x_bc="absorbing", temperature=0.)}
-            _, particles, _, _, dynamic, *_ = initialize_simulation(config)
-            assert not jnp.any(particles.active)
-            assert dynamic.bssn_parameters.lapse_deleted_charge == .5
-            assert dynamic.bssn_parameters.escaped_charge == 0.
+                                  weight=.25, x_bc="absorbing", temperature=0., initial_vx=2.),
+                "plotting": dict(dump_particles=True, particle_dump_stride=2)}
+            with patch("PyPIC3D.initialization.load_particles_from_toml", load), \
+                    patch("PyPIC3D.initialization.plot_initial_tiled_histograms") as histograms, \
+                    patch("PyPIC3D.initialization.write_openpmd_initial_particles") as output:
+                _, particles, _, _, dynamic, *_ = initialize_simulation(config, bssn_state=state)
+            assert jnp.sum(particles.active) == 2
+            assert dynamic.bssn_parameters.punctures.charge[0] == .125
+            assert dynamic.bssn_parameters.escaped_charge == .125
+            assert output.call_args.kwargs["particle_dump_stride"] == 2
+            for callback in (histograms, output):
+                callback.assert_called_once()
+                saved = callback.call_args.args[0]
+                assert jnp.array_equal(saved.active, particles.active)
+                assert jnp.allclose(saved.x[saved.active][:,0], jnp.array([.35, .65]), rtol=0., atol=1.e-14)
+                assert jnp.allclose(saved.u[saved.active][:,0], jnp.array([-.2, .2]), rtol=0., atol=1.e-14)
 
     def test_driver_writes_cartoon_residuals_and_keeps_solver_metadata(self):
         from pathlib import Path
@@ -364,7 +365,8 @@ class SphericalCouplingTests(unittest.TestCase):
             static = result[0]
             assert static_parameters_for_output(static)["solver"] == "dynamic_metric_spherical_sym"
             for name in ("continuity_max", "shell_charge_error_max", "yee_charge_error_max",
-                         "max_cell_displacement", "gauss_max", "divB_max", "lapse_deleted_charge"):
+                         "max_cell_displacement", "gauss_max", "divB_max",
+                         "active_charge", "puncture_charge", "escaped_charge"):
                 lines = (Path(folder)/"data"/(name+".txt")).read_text().splitlines()
                 assert len(lines) >= 1
                 for line in lines:
