@@ -8,12 +8,10 @@ import jax.numpy as jnp
 from tests.kernel_fixtures import empty_tiled_vector
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
-from PyPIC3D.pusher.hybrid_boris_geodesic import (
-    coordinate_velocity, geodesic_acceleration, hybrid_boris_geodesic_push,
-)
+from PyPIC3D.pusher.hybrid_boris_geodesic import coordinate_velocity, hybrid_boris_geodesic_push
 from PyPIC3D.relativity import spherical_symmetry
 from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric
-from PyPIC3D.relativity.interpolate_metric import ParticleMetric, spherical_metric_derivatives, interpolate_metric
+from PyPIC3D.relativity.interpolate_metric import interpolate_metric
 
 
 def neutral_particles(x, u):
@@ -24,60 +22,56 @@ def neutral_particles(x, u):
 
 
 class CartoonMetricTests(unittest.TestCase):
-    def test_spherical_gradients_and_torque(self):
-        x = jnp.array([.5, 0., 0.])
-        G = jnp.diag(jnp.array([1.2, .9, .9]))
-        metric = ParticleMetric(
-            jnp.array(.8), jnp.array([.075, 0., 0.]), jnp.linalg.inv(G), G,
-            1./jnp.sqrt(jnp.linalg.det(G)), jnp.ones(3), jnp.eye(3), jnp.ones((3, 3, 3)))
-        origin = spherical_metric_derivatives(metric, jnp.zeros(3))
-        for old, new in zip(metric, origin):
-            assert jnp.array_equal(old, new)
+    def test_transverse_force_near_origin(self):
+        x = jnp.array([[0., 0., 0.], [1.e-7, 0., 0.], [1.e-5, 0., 0.]])
+        u = jnp.broadcast_to(jnp.array([.35, .28, 0.]), x.shape)
+        p, species = neutral_particles(x, u)
 
-        sample = spherical_metric_derivatives(metric, x)
-        assert jnp.array_equal(sample.grad_lapse, jnp.array([1., 0., 0.]))
-        assert jnp.allclose(sample.grad_shift, jnp.diag(jnp.array([1., .15, .15])), rtol=0., atol=1.e-14)
-        assert jnp.array_equal(sample.grad_gamma_inv[0], metric.grad_gamma_inv[0])
-        for i in (1, 2):
-            expected = jnp.zeros((3, 3)).at[0, i].set(.6).at[i, 0].set(.6)
-            assert jnp.allclose(sample.grad_gamma_inv[i], expected, rtol=0., atol=1.e-14)
+        s, d = spherical_state()
+        r = (.5 + jnp.arange(s.tile_shape[0]))*d.dx
+        gamma = jnp.eye(3)[..., None] * jnp.exp(-.2*r**2)
+        gamma = gamma.at[0, 0].set(jnp.exp(.4*r**2))
+        state = d.bssn_parameters.state._replace(conformal_metric=spherical_symmetry.compact_field(gamma))
+        metric = jax.jit(lambda q: build_bssn_metric(q, s, d))(state)
+        zero = empty_tiled_vector(s, d)
+        kick, _ = hybrid_boris_geodesic_push(p, species, zero, zero, metric, s, d, advance_positions=False)
 
-        for u in (jnp.array([.35, 0., 0.]), jnp.array([.35, .28, -.19])):
-            v = coordinate_velocity(u, sample)
-            du = geodesic_acceleration(u, sample)
-            assert jnp.allclose(jnp.cross(v, u) + jnp.cross(x, du), 0., rtol=0., atol=1.e-13)
-            assert du[0] == geodesic_acceleration(u, metric)[0]
+        # On the ray, d_y gamma^xy = -.6 x + O(x^3) for this unit-determinant metric.
+        du = (kick.u.reshape(u.shape) - u)/d.dt
+        Gamma = jnp.sqrt(1. + jnp.sum(u**2, axis=1))
+        expected = .6*x[:, 0]*u[:, 0]*u[:, 1]/Gamma
+        assert jnp.allclose(du[:, 1], expected, rtol=2.e-3, atol=1.e-13)
 
-    def test_hybrid_push_in_nonuniform_shift(self):
+    def test_torque_convergence_in_nonuniform_shift(self):
         # Halfway between radial nodes the Hermite value of this cubic is exact.
         R = .5
         x = jnp.array([[R, 0., 0.], [R, 0., 0.]])
         u = jnp.array([[.35, 0., 0.], [.35, .28, -.19]])
         p, species = neutral_particles(x, u)
 
-        s, d = spherical_state()
-        nr = s.tile_shape[0]
-        r = (.5 + jnp.arange(nr))*d.dx
-        radial = r*(.1 + .2*r**2)
-        shift = spherical_symmetry.compact_field(jnp.stack((radial, 0.*r, 0.*r)))
         beta = jnp.array([R*(.1 + .2*R**2), 0., 0.])
-
-        state = d.bssn_parameters.state._replace(shift=shift)
-        metric = jax.jit(lambda q: build_bssn_metric(q, s, d))(state)
-        zero = empty_tiled_vector(s, d)
-
-        def push(dt):
-            out, _ = hybrid_boris_geodesic_push(p, species, zero, zero, metric, s, d._replace(dt=dt))
-            return out.u.reshape(u.shape)
-
-        # With flat spatial metric and unit lapse the force is linear in u.
-        # Opposite kicks cancel the quadratic midpoint term exactly.
-        du = (push(d.dt) - push(-d.dt))/(2*d.dt)
         v = u/jnp.sqrt(1. + jnp.sum(u**2, axis=1, keepdims=True)) - beta
-        torque = jnp.cross(v, u) + jnp.cross(x, du)
-        assert jnp.allclose(torque, 0., rtol=0., atol=1.e-13)
 
-    def test_cartesian_midpoint_against_rotated_geometry(self):
+        for dx in (.1, .05, .025):
+            s, d = spherical_state(nr=32, dx=dx)
+            r = (.5 + jnp.arange(s.tile_shape[0]))*dx
+            radial = r*(.1 + .2*r**2)
+            shift = spherical_symmetry.compact_field(jnp.stack((radial, 0.*r, 0.*r)))
+            state = d.bssn_parameters.state._replace(shift=shift)
+            metric = jax.jit(lambda q: build_bssn_metric(q, s, d))(state)
+            zero = empty_tiled_vector(s, d)
+
+            def push(dt):
+                out, _ = hybrid_boris_geodesic_push(p, species, zero, zero, metric, s, d._replace(dt=dt))
+                return out.u.reshape(u.shape)
+
+            # Opposite kicks cancel the quadratic midpoint term for this linear force.
+            du = (push(d.dt) - push(-d.dt))/(2*d.dt)
+            torque = jnp.cross(v, u) + jnp.cross(x, du)
+            # The centered Hermite slopes of beta^y and beta^z each add .2 dx^2.
+            assert jnp.allclose(torque, .2*dx**2*jnp.cross(x, u), rtol=0., atol=1.e-13)
+
+    def test_cartesian_midpoint_in_curved_metric(self):
         x = jnp.array([.5, 0., 0.])
         u = jnp.array([.35, .28, -.19])
         p, species = neutral_particles(x, u)
@@ -106,21 +100,15 @@ class CartoonMetricTests(unittest.TestCase):
         grid = tuple(a[0, 0, 0] for a in d.grids.tiled_center_grid)
 
         def sample(q):
-            return interpolate_metric(center, q, grid, s.metric, (True, False, False),
+            return interpolate_metric(center, q, grid, s.metric, (True, True, True),
                                       (4, 4, 4), derivatives=False)
 
         u_half = kick.u.reshape(3)
         half = x + .5*d.dt*coordinate_velocity(u_half, sample(x))
         assert jnp.allclose(mid.x.reshape(3), half, rtol=0., atol=1.e-14)
-        assert jnp.all(abs(half[1:]) > 1.e-3)
+        assert half[1] > 1.e-3 and half[2] < -1.e-3
 
-        # Independently rotate the geometry, keeping the momentum Cartesian.
-        R = jnp.linalg.norm(half)
-        g = sample(jnp.array([R, 0., 0.]))
-        n = half/R
-        beta = g.shift[0]*n
-        G = g.gamma_inv[1, 1]*jnp.eye(3) + (g.gamma_inv[0, 0]-g.gamma_inv[1, 1])*jnp.outer(n, n)
-        expected = x + d.dt*coordinate_velocity(u_half, g._replace(shift=beta, gamma_inv=G))
+        expected = x + d.dt*coordinate_velocity(u_half, sample(half))
         assert jnp.allclose(end.x.reshape(3), expected, rtol=0., atol=1.e-13)
 
     def test_flat_midpoint_at_and_across_origin(self):

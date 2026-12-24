@@ -1,11 +1,12 @@
-"""The shared particle-metric sampler for static and dynamical metrics.
+"""The shared particle-metric sampler for prescribed static metrics.
 
 The lapse, shift and covariant spatial metric are interpolated with a C1
 tensor-product cardinal cubic Hermite (Catmull-Rom) polynomial, whose nodal
 slopes are the centered differences of the supplied grid data.  The inverse
-metric and determinant are computed from the interpolated gamma. The sampler
-differentiates this same interpolant. For Cartoon forces the pusher replaces
-transverse derivatives using rotational symmetry of the sampled geometry.
+metric and determinant are computed from the interpolated gamma, and every
+derivative is the exact derivative of that same interpolant, so the geodesic
+force is consistent with the metric used for the Lorentz force and the
+position update.
 
 This reconstruction is independent of the particle shape used to gather
 electromagnetic fields.  Grid ``gamma_inv`` and ``sqrt_gamma`` are deliberately
@@ -180,34 +181,6 @@ def interpolate_metric(
         )
 
     return sampled
-
-
-def spherical_metric_derivatives(metric, position):
-    """Differentiate the shift and inverse metric under rotations off the +x ray."""
-    # At exactly zero radius the angle is undefined. Keep the Hermite slopes
-    # there and avoid dividing by zero in the unselected branch of where.
-    radius = position[..., 0]
-    on_axis = radius == 0.
-    R = jnp.where(on_axis, 1., radius)
-    G = metric.gamma_inv
-    grad_lapse = metric.grad_lapse
-    grad_shift = metric.grad_shift
-    grad_G = metric.grad_gamma_inv
-
-    basis = jnp.eye(3, dtype=G.dtype)
-    for i in (1, 2):
-        # Generator of rotations from +x toward the transverse direction i.
-        generator = jnp.outer(basis[i], basis[0]) - jnp.outer(basis[0], basis[i])
-        d_shift = jnp.einsum("ij,...j->...i", generator, metric.shift) / R[..., None]
-        d_G = (generator @ G + G @ generator.T) / R[..., None, None]
-
-        grad_lapse = grad_lapse.at[..., i].set(jnp.where(on_axis, grad_lapse[..., i], 0.))
-        grad_shift = grad_shift.at[..., :, i].set(
-            jnp.where(on_axis[..., None], grad_shift[..., :, i], d_shift))
-        grad_G = grad_G.at[..., i, :, :].set(
-            jnp.where(on_axis[..., None, None], grad_G[..., i, :, :], d_G))
-
-    return metric._replace(grad_lapse=grad_lapse, grad_shift=grad_shift, grad_gamma_inv=grad_G)
 
 
 def particle_active_axes(tile_counts, tile_shape):
