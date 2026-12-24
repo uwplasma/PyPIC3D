@@ -1,4 +1,4 @@
-"""Shell-integrated and native Yee continuity for reflected trajectory weights."""
+"""Shell charge conservation and spherical interpolation of trajectory currents."""
 
 import unittest
 from unittest.mock import patch
@@ -10,13 +10,13 @@ import jax.numpy as jnp
 from tests.kernel_fixtures import empty_tiled_vector
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
-from PyPIC3D.diagnostics.static_metric import divergence, shell_continuity_error, continuity_residual
+from PyPIC3D.diagnostics.static_metric import shell_continuity_error
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.punctures import Punctures, capture_particles
 from PyPIC3D.solvers.GR_yee.time_loop import time_loop_static_metric
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
 from PyPIC3D.relativity.spherical_symmetry import (
-    build_metric, shell_current, charge_density,
+    build_metric, shell_current, shell_flux_current, charge_density,
     shell_integrals, shell_history_current,
 )
 
@@ -49,11 +49,12 @@ class CartoonCurrentTests(unittest.TestCase):
                 reference = shell_history_current(old, floating, zero, metric, static, dynamic)
                 assert jnp.max(jnp.abs(history[0])) > 0.
                 faces = (jnp.arange(nr)+1)*dynamic.dx
-                volume = (4*jnp.pi/3)*jnp.diff(faces**3, prepend=0.)
                 ray = (0, 0, 0, slice(4,-4), 4, 4)
                 flux = 4*jnp.pi*faces**2*history[0][ray]
-                assert jnp.allclose(divergence(history, dynamic)[ray]*volume, jnp.diff(flux, prepend=0.),
-                                    rtol=0., atol=1.e-14)
+                # At 2 dx both shapes transfer charge across the second face at v/dx.
+                velocity = .2/jnp.sqrt(1. + .2**2)
+                expected_flux = jnp.zeros(nr).at[1].set(velocity/dynamic.dx)
+                assert jnp.allclose(flux, expected_flux, rtol=0., atol=1.e-14)
                 for value, expected in zip(history, reference):
                     assert jnp.all(jnp.isfinite(value))
                     assert jnp.allclose(value, expected, rtol=0., atol=1.e-14)
@@ -63,7 +64,22 @@ class CartoonCurrentTests(unittest.TestCase):
                 defect = shell_continuity_error(old, new, J, integer, static, dynamic, dynamic)
                 assert defect < 5.e-15
 
-    def test_face_flux_and_native_continuity(self):
+    def test_transverse_current_interpolates_radial_profile(self):
+        static, dynamic = spherical_state()
+        zero = empty_tiled_vector(static, dynamic)
+        g, nr = static.guard_cells, static.tile_shape[0]
+        dx = dynamic.dx
+        faces = (1+jnp.arange(nr))*dx
+        flux = 4*jnp.pi*faces**5
+        Jx, Jy, Jz = shell_flux_current(flux, zero, static, dynamic)
+        assert jnp.allclose(Jx[0,0,0,g:-g,g,g], faces**3, rtol=1.e-14, atol=0.)
+
+        # For Jr = r³, Jy = y r² at x = y = dx/2, z = 0. Likewise for Jz.
+        transverse = dx**3/4
+        assert jnp.isclose(Jy[0,0,0,g,g,g], transverse, rtol=1.e-14, atol=0.)
+        assert jnp.isclose(Jz[0,0,0,g,g,g], transverse, rtol=1.e-14, atol=0.)
+
+    def test_face_flux_and_shell_continuity(self):
         static, dynamic = spherical_state()
         zero = empty_tiled_vector(static, dynamic)
         g, nr = static.guard_cells, static.tile_shape[0]
@@ -92,9 +108,8 @@ class CartoonCurrentTests(unittest.TestCase):
                 assert jnp.all(J[1][ray] == -J[1][0,0,0,g:-g,g-1,g])
                 assert jnp.all(J[2][ray] == -J[2][0,0,0,g:-g,g,g-1])
                 assert jnp.all(J[1][ray] == J[2][ray])
-                residual = continuity_residual(old, new, J, species, static, dynamic)[ray]
-                defect = jnp.max(jnp.abs(dt*volume*residual))
-                assert defect < 1.e-14, (defect, jnp.max(jnp.abs(residual)))
+                defect = shell_continuity_error(old, new, J, species, static, dynamic, dynamic)
+                assert defect < 1.e-14, defect
 
     def test_spherical_gather_keeps_transverse_symmetry(self):
         from PyPIC3D.pusher.hybrid_boris_geodesic import gather_vector
@@ -189,10 +204,7 @@ class CartoonCurrentTests(unittest.TestCase):
                 assert jnp.isclose(flux[-1], retained*escaped, rtol=0., atol=1.e-14)
                 assert J[0][0,0,0,3,4,4] == 0.
                 defect = shell_continuity_error(old, end, J, species, static, dynamic, after)
-                residual = continuity_residual(old, end, J, species, static, dynamic, after_dynamic=after)[ray]
-                volume = (4*jnp.pi/3)*jnp.diff(faces**3, prepend=0.)
-                native = jnp.max(jnp.abs(residual*volume*dynamic.dt))
-                assert defect < 1.e-14 and native < 1.e-14, (defect, native)
+                assert defect < 1.e-14, defect
 
     def test_reflection_and_escape_without_capture_or_diagnostics(self):
         static, dynamic = spherical_state()

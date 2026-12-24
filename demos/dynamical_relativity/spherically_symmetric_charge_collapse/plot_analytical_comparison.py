@@ -98,7 +98,7 @@ def read_slice(series, step, r):
 
 
 def diagnostics(times, steps, charge):
-    """Check the charge budget and distinguish shell conservation from Yee continuity."""
+    """Measure the signed charge budget and the charge balance in each shell."""
     def samples(name):
         t, values = np.loadtxt(DATA / (name + ".txt"), delimiter=",", ndmin=2).T
         if not (np.isfinite(t).all() and np.isfinite(values).all()):
@@ -117,18 +117,14 @@ def diagnostics(times, steps, charge):
     budget = np.abs(active + puncture + escaped - charge)
     gauss = snapshots("gauss_max")
     shell_t, shell = samples("shell_charge_error_max")
-    yee_t, yee = samples("yee_charge_error_max")
-    native_t, native = samples("continuity_max")
-    if not (np.array_equal(shell_t, yee_t) and np.array_equal(shell_t, native_t)
-            and len(shell_t) == steps
+    if not (len(shell_t) == steps
             and np.allclose(shell_t, np.arange(1, steps+1)*times[-1]/steps,
                             rtol=1.e-10, atol=1.e-13)):
-        raise ValueError("Incomplete continuity diagnostics")
+        raise ValueError("Incomplete shell charge diagnostics")
 
     result = dict(active_charge=active[-1], puncture_charge=puncture[-1],
                   escaped_charge=escaped[-1], charge_budget_max=budget.max(),
-                  shell_charge_error_max=shell.max(), yee_charge_error_max=yee.max(),
-                  native_continuity_max=native.max(),
+                  shell_charge_error_max=shell.max(),
                   gauss_max=gauss.max(), gauss_final=gauss[-1])
     for name in ("hamiltonian_l2", "momentum_l2", "divB_max", "max_cell_displacement"):
         t, values = samples(name)
@@ -143,17 +139,15 @@ def diagnostics(times, steps, charge):
     capture = np.flatnonzero(np.diff(puncture) != 0)
     if capture.size:
         start, end = capture[0], capture[-1]+1
-        interval = (yee_t > times[start]) & (yee_t <= times[end])
+        interval = (shell_t > times[start]) & (shell_t <= times[end])
         result.update(capture_interval=[times[start], times[end]],
-                      capture_native_continuity_max=native[interval].max(),
-                      capture_yee_charge_error_max=yee[interval].max(),
                       capture_shell_charge_error_max=shell[interval].max(),
                       gauss_before_capture=gauss[start], gauss_after_capture=gauss[end])
     return result
 
 
 def check_charge_conservation(summary):
-    for name in ("charge_budget_max", "shell_charge_error_max", "yee_charge_error_max"):
+    for name in ("charge_budget_max", "shell_charge_error_max"):
         if not summary[name] <= CHARGE_TOLERANCE:
             raise RuntimeError(f"{name} = {summary[name]:.6g} exceeds {CHARGE_TOLERANCE:.6g}")
 

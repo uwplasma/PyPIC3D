@@ -313,9 +313,9 @@ This demo enables ``lapse_deleting`` and uses Esirkepov current. Without
 capture, spherical runs default to ``GR_direct_deposition``. The shared
 Cartesian kernel deposits the trajectory current. Cartoon converts it to
 a charge rate through each spherical face and divides by the face area.
-The transverse currents make the Cartesian divergence on the ray equal
-to the flux difference per shell volume. The physical motion is limited
-to one cell along each Cartesian axis and in radius per PIC half-step.
+Cartoon keeps the deposited radial current on the ray and uses spherical
+interpolation to fill the transverse Yee faces. The physical motion is
+limited to one cell along each Cartesian axis and in radius per PIC half-step.
 
 The central puncture forms when the first physical center has low lapse
 and positive shift divergence. A shell sharing its deposition anchor
@@ -324,20 +324,19 @@ step-zero diagnostics include the effects of startup capture. The dump
 contains only survivors. Changes in net puncture charge between snapshots
 400 steps apart only bracket capture. Opposite signs can cancel.
 
-The comparison saves three maximum charge errors in ``diagnostics.json``.
+The comparison saves two maximum charge errors in ``diagnostics.json``.
 Each must be at most :math:`2\times10^{-12}`.
 
 * At each snapshot, compare active plus puncture plus escaped charge with
   the signed initial charge.
 * For each shell, measure its change in charge plus the net outward charge
   transported through its faces (``shell_charge_error_max.txt``).
-* Multiply the absolute native Yee continuity residual in each cell by its
-  shell volume and PIC half-step duration (``yee_charge_error_max.txt``).
 
-The driver records the larger local error over the two PIC half-steps at
-every step. The raw density rate (``continuity_max.txt``) and Gauss residual
-are reported separately. Geometric interpolation of electric displacement
-can leave a Gauss residual even with small continuity errors.
+The driver records the larger shell error over the two PIC half-steps at
+every step. Interpolation preserves the radial flux but need not satisfy
+the Cartesian discrete continuity equation. The comparison reports the
+Gauss residual separately. Interpolation of the electric displacement can
+leave a Gauss residual even when the shell charge balances.
 The comparison requires a resolved final apparent horizon and
 reports the exterior metric error for ``R >= 3 M`` alongside late-time drift.
 The Reissner–Nordström comparison assumes a stationary exterior.

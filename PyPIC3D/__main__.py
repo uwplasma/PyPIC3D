@@ -133,16 +133,12 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                         raise RuntimeError(f"Cartoon particle exceeded one cell at step {t+1}: {displacement}")
                     time = dynamic_parameters.bssn_parameters.time
                     write_data(f"{output_dir}/data/max_cell_displacement.txt", time, displacement)
-                    # The two PIC intervals have separate endpoint charges. Check
-                    # both before taking maxima so a NaN cannot disappear in max().
-                    for key, filename in (("continuity", "continuity_max"),
-                                          ("yee_charge_error", "yee_charge_error_max"),
-                                          ("shell_charge_error", "shell_charge_error_max")):
-                        if key in diagnostics:
-                            values = tuple(float(v) for v in diagnostics[key])
-                            if not all(math.isfinite(v) for v in values):
-                                raise RuntimeError(f"Nonfinite {key} at step {t+1}: {values}")
-                            write_data(f"{output_dir}/data/{filename}.txt", time, max(values))
+                    if "shell_charge_error" in diagnostics:
+                        # Check both PIC half-steps before max() can hide a NaN.
+                        errors = tuple(float(v) for v in diagnostics["shell_charge_error"])
+                        if not all(math.isfinite(v) for v in errors):
+                            raise RuntimeError(f"Nonfinite shell charge error at step {t+1}: {errors}")
+                        write_data(f"{output_dir}/data/shell_charge_error_max.txt", time, max(errors))
                 if static_parameters.lapse_deleting:
                     from PyPIC3D.relativity.punctures import check_puncture_status
 

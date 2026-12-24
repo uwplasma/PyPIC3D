@@ -46,8 +46,9 @@ def time_loop_dynamical_relativity(
     BSSN is RK4; the coupled split scheme is second order in time.
     ``source_filter`` optionally smooths electrovacuum stress-energy at every
     RK stage, leaving native fields, geometry and staggering unchanged.
-    ``return_diagnostics=True`` appends the maximum native continuity residual
-    for each PIC half-step and the largest displacement in cell units.
+    ``return_diagnostics=True`` reports the largest displacement in cell units.
+    Each PIC half-step also reports the native continuity residual on Cartesian
+    grids or the shell charge error for spherical Esirkepov deposition.
     Spherical Esirkepov checks both Cartesian and folded radial motion.
     Cartesian punctures advect with -beta during each half-step. The Cartoon
     puncture stays at the origin. Both receive charge at trajectory endpoints.
@@ -142,20 +143,17 @@ def time_loop_dynamical_relativity(
         history = (*advanced[7], common_B, h, absorber)
         advanced = advanced[:7] + (history, advanced[8])
         if return_diagnostics:
-            from PyPIC3D.diagnostics.static_metric import continuity_residual
-            residual = continuity_residual(particles, after, advanced[2], species_config, static_parameters, pic,
-                                           after_dynamic=dynamic)
-            g = static_parameters.guard_cells
-            native = jnp.max(jnp.abs(residual[..., g:-g, g:-g, g:-g]))
-            shell = yee_charge = 0.
+            error = None
             if shell_method:
                 from PyPIC3D.diagnostics.static_metric import shell_continuity_error
-                shell = shell_continuity_error(particles, after, advanced[2], species_config, static_parameters, pic, dynamic)
-                # Convert the native residual to charge before taking its maximum.
-                edges = jnp.arange(static_parameters.tile_shape[0]+1)*pic.dx
-                volume = 4*jnp.pi/3*jnp.diff(edges**3)
-                yee_charge = jnp.max(jnp.abs(residual[0, 0, 0, g:-g, g, g]*volume*h))
-            return after, advanced, dynamic, (result[-1], native, shell, yee_charge)
+                error = shell_continuity_error(particles, after, advanced[2], species_config, static_parameters, pic, dynamic)
+            elif not spherical:
+                from PyPIC3D.diagnostics.static_metric import continuity_residual
+                residual = continuity_residual(particles, after, advanced[2], species_config, static_parameters, pic,
+                                               after_dynamic=dynamic)
+                g = static_parameters.guard_cells
+                error = jnp.max(jnp.abs(residual[..., g:-g, g:-g, g:-g]))
+            return after, advanced, dynamic, (result[-1], error)
         return after, advanced, dynamic, ()
 
     particles, fields, dynamic_parameters, first = pic_half(
@@ -245,9 +243,10 @@ def time_loop_dynamical_relativity(
             work_energy_tracker=advance_tracker(tracker, sample))
     result = particles, fields, dynamic_parameters
     if return_diagnostics:
-        diagnostics = dict(continuity=(first[1], second[1]), max_cell_displacement=jnp.maximum(first[0], second[0]))
+        diagnostics = dict(max_cell_displacement=jnp.maximum(first[0], second[0]))
         if shell_method:
-            diagnostics["shell_charge_error"] = (first[2], second[2])
-            diagnostics["yee_charge_error"] = (first[3], second[3])
+            diagnostics["shell_charge_error"] = (first[1], second[1])
+        elif not spherical:
+            diagnostics["continuity"] = (first[1], second[1])
         return result + (diagnostics,)
     return result

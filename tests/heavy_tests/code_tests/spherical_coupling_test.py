@@ -37,8 +37,10 @@ class SphericalCouplingTests(unittest.TestCase):
         p, fields, dynamic = initialize_dynamical_relativity(p, species, fields, static, dynamic)
         assert jnp.allclose(fields[7][0][0][0, 0, 0, 4:-4, 4, 4], profile, rtol=0., atol=1.e-12)
 
-        step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(p, species, f, static, d))
-        _, fields, _ = step(p, fields, dynamic)
+        step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(
+            p, species, f, static, d, return_diagnostics=True))
+        _, fields, _, diagnostics = step(p, fields, dynamic)
+        assert set(diagnostics) == {"max_cell_displacement"}
         for displacement in (fields[0], fields[7][0]):
             assert jnp.allclose(displacement[0][0, 0, 0, 4:-4, 4, 4], profile, rtol=0., atol=1.e-12)
         assert all(jnp.all(component == 0.) for component in fields[1])
@@ -132,10 +134,8 @@ class SphericalCouplingTests(unittest.TestCase):
             assert tracker.charge[0] == (0. if n == 0 else q)
             assert dynamic.bssn_parameters.escaped_charge == 0.
             assert diagnostics["max_cell_displacement"] == 0.
-            for key in ("shell_charge_error", "yee_charge_error"):
-                assert len(diagnostics[key]) == 2
-                assert jnp.all(jnp.asarray(diagnostics[key]) < 1.e-14)
-            assert jnp.all(jnp.isfinite(jnp.asarray(diagnostics["continuity"])))
+            assert len(diagnostics["shell_charge_error"]) == 2
+            assert jnp.all(jnp.asarray(diagnostics["shell_charge_error"]) < 1.e-14)
             assert all(jnp.all(component == 0.) for component in fields[2])
 
     def test_shell_current_history_under_uniform_lapse_change(self):
@@ -234,15 +234,15 @@ class SphericalCouplingTests(unittest.TestCase):
         particles, fields, dynamic = initialize_dynamical_relativity(particles, species, fields, static, dynamic)
         step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(
             p, species, f, static, d, return_diagnostics=True))
-        particles, fields, dynamic, continuity = step(particles, fields, dynamic)
+        particles, fields, dynamic, diagnostics = step(particles, fields, dynamic)
         jax.block_until_ready(dynamic)
         assert bool(jnp.max(jnp.abs(dynamic.bssn_parameters.state.trace_K)) > 0.)
         assert bool(jnp.max(jnp.abs(fields[2][0])) > 0.)
-        assert len(continuity["continuity"]) == 2
-        assert max(continuity["yee_charge_error"]) < 1.e-18
-        assert max(continuity["shell_charge_error"]) < 1.e-18
-        assert float(continuity["max_cell_displacement"]) < 1.
-        for leaf in jax.tree.leaves((particles, fields, dynamic, continuity)):
+        assert set(diagnostics) == {"shell_charge_error", "max_cell_displacement"}
+        assert len(diagnostics["shell_charge_error"]) == 2
+        assert max(diagnostics["shell_charge_error"]) < 1.e-18
+        assert float(diagnostics["max_cell_displacement"]) < 1.
+        for leaf in jax.tree.leaves((particles, fields, dynamic, diagnostics)):
             assert bool(jnp.all(jnp.isfinite(leaf)))
 
     def test_configuration_selects_shared_loop_and_cartoon_storage(self):
@@ -364,7 +364,9 @@ class SphericalCouplingTests(unittest.TestCase):
                 current_calculation="esirkepov", Nx=24, x_wind=2.4, Nt=1, dt=.01)})
             static = result[0]
             assert static_parameters_for_output(static)["solver"] == "dynamic_metric_spherical_sym"
-            for name in ("continuity_max", "shell_charge_error_max", "yee_charge_error_max",
+            for name in ("continuity_max", "yee_charge_error_max"):
+                assert not (Path(folder)/"data"/(name+".txt")).exists()
+            for name in ("shell_charge_error_max",
                          "max_cell_displacement", "gauss_max", "divB_max",
                          "active_charge", "puncture_charge", "escaped_charge"):
                 lines = (Path(folder)/"data"/(name+".txt")).read_text().splitlines()

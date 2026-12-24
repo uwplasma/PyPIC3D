@@ -237,16 +237,8 @@ def shell_flux_current(flux, template, static, dynamic):
     native = zero.at[ray].set(radial)
     Jx, Jy, Jz = refresh_vector((native, zero, zero), static, D_FIELD_LOCATIONS)
 
-    # The origin carries zero flux. On the ray the four transverse faces
-    # contribute equally to div J by odd parity and y/z symmetry.
-    volume = 4*jnp.pi/3*jnp.diff(faces**3, prepend=0.)
-    div_shell = jnp.diff(flux, prepend=0.)/volume
-    dJx_dx = jnp.diff(radial, prepend=0.)/dr
-    transverse = .25*dr*(div_shell - dJx_dx)
-    Jx = Jx.at[ray].set(radial)
-    Jy = Jy.at[ray].set(transverse).at[0, 0, 0, g:g+nr, g-1, g].set(-transverse)
-    Jz = Jz.at[ray].set(transverse).at[0, 0, 0, g:g+nr, g, g-1].set(-transverse)
-    return Jx, Jy, Jz
+    # Preserve the deposited face flux on the ray without interpolation roundoff.
+    return Jx.at[ray].set(radial), Jy, Jz
 
 
 def shell_current(current, particles, escaped, species, static, dynamic):
