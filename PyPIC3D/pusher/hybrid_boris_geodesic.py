@@ -79,9 +79,8 @@ def gather_vector(field, locations, position, center_grid, vertex_grid,
     Gather a staggered tile-local vector field to ``position[..., 3]``.
 
     ``field[i]`` lives on the Yee location ``locations[i]``; the grids are the
-    cell-centered and vertex axes of the same tile.  Each component's shape
-    orders follow its own location, so an Esirkepov run gathers with the
-    energy-conserving Galerkin ordering.
+    cell-centered and vertex axes of the same tile. Cartesian Esirkepov
+    uses Galerkin ordering. Spherical gathers retain the full shape order.
     """
 
     x, y, z = (position[..., axis].reshape(-1) for axis in range(3))

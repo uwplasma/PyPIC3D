@@ -113,13 +113,10 @@ def validate_field_solver(solver):
 
 
 def _encode_current_calculation(current_calculation):
-    if current_calculation not in ("j_from_rhov", "esirkepov", "GR_direct_deposition", "cartoon_esirkepov"):
+    if current_calculation not in ("j_from_rhov", "esirkepov", "GR_direct_deposition"):
         raise ValueError(
-            "Unsupported current_calculation. Use 'j_from_rhov', 'esirkepov', "
-            "'GR_direct_deposition', or 'cartoon_esirkepov'."
+            "Unsupported current_calculation. Use 'j_from_rhov', 'esirkepov', or 'GR_direct_deposition'."
         )
-    if current_calculation == "cartoon_esirkepov":
-        return current_calculation
     if current_calculation == "esirkepov":
         return "esirkepov"
     if current_calculation == "GR_direct_deposition":
@@ -150,10 +147,9 @@ def _validate_tiled_yee_configuration(static_config, dynamic_config):
     """
 
     if static_config["solver"] in GR_METRIC_SOLVERS:
-        if static_config["current_calculation"] not in ("GR_direct_deposition", "esirkepov", "cartoon_esirkepov"):
+        if static_config["current_calculation"] not in ("GR_direct_deposition", "esirkepov"):
             raise ValueError(
-                "GR solvers require current_calculation='GR_direct_deposition' "
-                "or 'esirkepov', or 'cartoon_esirkepov' in spherical geometry"
+                "GR solvers require current_calculation='GR_direct_deposition' or 'esirkepov'"
             )
         if static_config["particle_pusher"] != "hybrid_boris_geodesic":
             raise ValueError("GR solvers require particle_pusher='hybrid_boris_geodesic'")
@@ -890,9 +886,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         evolve_loop = time_loop_electrodynamic
 
     if static_config["current_calculation"] == "esirkepov":
-        print("Using Esirkepov current calculation method")
-    elif static_config["current_deposition"] == "cartoon_esirkepov":
-        print("Using spherical shell Esirkepov current")
+        print("Using spherical shell Esirkepov current" if spherical else "Using Esirkepov current calculation method")
     elif static_config["current_deposition"] == "GR_direct":
         print(f"Using GR direct current calculation method with filter: {static_config['filter_j']}")
     elif static_config["current_calculation"] == "j_from_rhov":

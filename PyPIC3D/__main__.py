@@ -136,6 +136,7 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                     # The two PIC intervals have separate endpoint charges. Check
                     # both before taking maxima so a NaN cannot disappear in max().
                     for key, filename in (("continuity", "continuity_max"),
+                                          ("yee_charge_error", "yee_charge_error_max"),
                                           ("shell_charge_error", "shell_charge_error_max")):
                         if key in diagnostics:
                             values = tuple(float(v) for v in diagnostics[key])

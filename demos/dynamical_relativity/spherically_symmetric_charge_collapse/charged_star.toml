@@ -34,7 +34,7 @@ particle_pusher = "hybrid_boris_geodesic"
 particle_batch_size = 8192
 particle_tile_capacity_factor = 1.0
 shape_factor = 2
-current_calculation = "cartoon_esirkepov"
+current_calculation = "esirkepov"
 filter_j = "none"
 
 # Transfer the last shell charge to the stationary puncture on capture.

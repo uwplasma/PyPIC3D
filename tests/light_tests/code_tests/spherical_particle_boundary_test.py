@@ -21,7 +21,7 @@ class SphericalParticleBoundaryTests(unittest.TestCase):
 
         static, dynamic = spherical_state()
         static = static._replace(lapse_deleting=True, lapse_threshold=1.1,
-                                 current_deposition="cartoon_esirkepov", puncture_charge_transfer=True)
+                                 current_deposition="esirkepov", puncture_charge_transfer=True)
         metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
         zero = empty_tiled_vector(static, dynamic)
         species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))

@@ -47,12 +47,14 @@ def time_loop_dynamical_relativity(
     ``source_filter`` optionally smooths electrovacuum stress-energy at every
     RK stage, leaving native fields, geometry and staggering unchanged.
     ``return_diagnostics=True`` appends the maximum native continuity residual
-    for each PIC half-step and the largest raw displacement in cell units.
+    for each PIC half-step and the largest displacement in cell units.
+    Spherical Esirkepov checks both Cartesian and folded radial motion.
     """
     bssn = dynamic_parameters.bssn_parameters
     dt, time = dynamic_parameters.dt, bssn.time
     evolution_parameters = static_parameters.bssn_evolution_parameters
     spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    shell_method = spherical and static_parameters.current_deposition == "esirkepov"
     tiled = bssn.state.conformal_factor.ndim == 6
     if tiled:
         from JAX_BSSN.parallel import (
@@ -115,7 +117,6 @@ def time_loop_dynamical_relativity(
         previous_D, previous_B, _, h, absorber = fields[7]
         pic = dynamic._replace(dt=h)
         pic_fields = fields[:7] + ((previous_D, previous_B), fields[8])
-        shell_method = static_parameters.current_deposition == "cartoon_esirkepov"
         result = time_loop_static_metric(
             particles, species_config, pic_fields, static_parameters, pic,
             shell_start=before_particles if spherical else None,
@@ -138,11 +139,15 @@ def time_loop_dynamical_relativity(
                                            after_dynamic=dynamic)
             g = static_parameters.guard_cells
             native = jnp.max(jnp.abs(residual[..., g:-g, g:-g, g:-g]))
-            shell = 0.
+            shell = yee_charge = 0.
             if shell_method:
                 from PyPIC3D.diagnostics.static_metric import shell_continuity_error
                 shell = shell_continuity_error(old, after, advanced[2], species_config, static_parameters, pic, dynamic)
-            return after, advanced, dynamic, (result[2], native, shell)
+                # Convert the native residual to charge before taking its maximum.
+                edges = jnp.arange(static_parameters.tile_shape[0]+1)*pic.dx
+                volume = 4*jnp.pi/3*jnp.diff(edges**3)
+                yee_charge = jnp.max(jnp.abs(residual[0, 0, 0, g:-g, g, g]*volume*h))
+            return after, advanced, dynamic, (result[2], native, shell, yee_charge)
         return after, advanced, dynamic, ()
 
     particles, fields, dynamic_parameters, first = pic_half(
@@ -229,7 +234,8 @@ def time_loop_dynamical_relativity(
     result = particles, fields, dynamic_parameters
     if return_diagnostics:
         diagnostics = dict(continuity=(first[1], second[1]), max_cell_displacement=jnp.maximum(first[0], second[0]))
-        if static_parameters.current_deposition == "cartoon_esirkepov":
+        if shell_method:
             diagnostics["shell_charge_error"] = (first[2], second[2])
+            diagnostics["yee_charge_error"] = (first[3], second[3])
         return result + (diagnostics,)
     return result

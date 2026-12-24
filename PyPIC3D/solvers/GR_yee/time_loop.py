@@ -83,7 +83,8 @@ def time_loop_static_metric(
     D_n, B_n_minushalf, J_n_minushalf, rho, phi, external_fields, metric, previous_fields, overflow_previous = fields
     # unpack the fixed-metric field state
 
-    shell_method = static_parameters.current_deposition == "cartoon_esirkepov"
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    shell_method = spherical and static_parameters.current_deposition == "esirkepov"
     charge_start = particles if shell_start is None else shell_start
     captured_charge, escaped_charge, deleted_charge = 0., 0., 0.
     particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
@@ -130,7 +131,7 @@ def time_loop_static_metric(
                                      jnp.abs(particles.x - particles_n.x) / spacing, 0.)
             max_cell_displacement = jnp.max(displacement)
 
-        if static_parameters.solver == "dynamic_metric_spherical_sym":
+        if spherical:
             from PyPIC3D.relativity.spherical_symmetry import finite_shells, fold_particles
             if return_displacement or return_diagnostics:
                 invalid = jnp.any(particles_n.active & ~finite_shells(particles))
@@ -141,6 +142,11 @@ def time_loop_static_metric(
                 jnp.any(particles.active),
                 lambda pair: tuple(fold_particles(p) for p in pair),
                 lambda pair: pair, (particles, centered_particles))
+            if shell_method and (return_displacement or return_diagnostics):
+                # A diagonal push can move farther in radius than along any one axis.
+                dr = jnp.abs(particles.x[..., 0] - particles_n.x[..., 0])
+                radial_step = jnp.max(jnp.where(particles_n.active, dr / dynamic_parameters.dx, 0.))
+                max_cell_displacement = jnp.maximum(max_cell_displacement, radial_step)
 
         if shell_method:
             from PyPIC3D.relativity.spherical_symmetry import particle_boundary, shell_trajectory_current
@@ -161,7 +167,7 @@ def time_loop_static_metric(
             J_n_plushalf = tuple(filter_gr_grid(
                 value, static_parameters, dynamic_parameters, tiled=True) for value in J_n_plushalf)
         else:
-            if static_parameters.solver == "dynamic_metric_spherical_sym":
+            if spherical:
                 centered_overflow = False
             else:
                 centered_particles, centered_overflow = refresh_tiled_particle_tiles(
@@ -190,7 +196,7 @@ def time_loop_static_metric(
     if particles.active.size and shell_method:
         particles = survivors
     elif particles.active.size:
-        if static_parameters.solver == "dynamic_metric_spherical_sym":
+        if spherical:
             from PyPIC3D.relativity.spherical_symmetry import particle_boundary
             bounded = particle_boundary(particles, static_parameters, dynamic_parameters)
             particles = bounded

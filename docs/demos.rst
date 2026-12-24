@@ -309,8 +309,16 @@ uses a Sommerfeld outer boundary.
    PyPIC3D --config charged_star.toml
    python plot_analytical_comparison.py
 
-With ``cartoon_esirkepov`` and puncture transfer enabled, the last
-trajectory deposits charge at the origin. With transfer disabled, particles
+Spherical runs default to ``GR_direct_deposition``. This demo selects
+``current_calculation = "esirkepov"``. It deposits motion with the standard
+one-dimensional kernel and divides the transported charge rate by the
+spherical face area. The transverse currents make the Cartesian divergence
+on the ray equal to the flux difference per shell volume. Each PIC half-step
+allows at most one cell of motion along each Cartesian axis and in radius.
+
+With puncture transfer enabled, the last
+trajectory transfers charge to the origin. This transfer can cross many
+faces independently of the one-cell limit. With transfer disabled, particles
 deleted by the lapse cutoff contribute their signed charge to
 ``lapse_deleted_charge.txt``. This cumulative loss enters the global budget
 alongside active, puncture and escaped charge. It does not correct the
@@ -320,7 +328,11 @@ the startup transfer. The step-zero diagnostics include it.
 The shell defect integrates charge over each spherical volume and current
 over its faces. Native Yee continuity measures a density rate. The driver
 checks both PIC half-steps and records the larger absolute defect for each
-measure. The comparison requires a resolved final apparent horizon and
+measure. For spherical Esirkepov, ``yee_charge_error_max.txt`` also gives
+the maximum absolute Yee residual multiplied cell by cell by the shell
+volume and PIC half-step duration. Electric displacement still uses geometric interpolation,
+so a small current continuity error does not guarantee a small Gauss
+residual after the field refresh. The comparison requires a resolved final apparent horizon and
 reports the exterior metric error for ``R >= 3 M`` alongside late-time drift.
 The Reissner–Nordström comparison assumes a stationary exterior.
 

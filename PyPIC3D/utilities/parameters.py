@@ -109,11 +109,10 @@ def build_static_parameters(static_config):
     """
 
     static_config = dict(static_config)
-    cartoon_current = static_config.get("current_deposition") == "cartoon_esirkepov"
-    if cartoon_current and static_config.get("solver") != "dynamic_metric_spherical_sym":
-        raise ValueError("cartoon_esirkepov requires spherical Cartoon geometry")
+    cartoon_current = (static_config.get("solver") == "dynamic_metric_spherical_sym" and
+                       static_config.get("current_deposition") == "esirkepov")
     if static_config.get("puncture_charge_transfer") and not (cartoon_current and static_config.get("lapse_deleting")):
-        raise ValueError("Puncture charge transfer requires cartoon_esirkepov and lapse deletion")
+        raise ValueError("Puncture charge transfer requires spherical Esirkepov and lapse deletion")
     particle_bc = _axis_tuple(static_config.get("particle_boundary_conditions", (0, 0, 0)))
     if any(code not in (0, 1, 2) for code in particle_bc):
         raise ValueError("Particle boundary codes must be periodic (0), reflecting (1), or absorbing (2)")

@@ -198,8 +198,8 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
             raise ValueError("Spherical Cartoon supports linear or quadratic particle shapes")
         if static_parameters.guard_cells != 4:
             raise ValueError("Spherical Cartoon requires four PIC support guards")
-        if static_parameters.current_deposition not in ("direct", "GR_direct", "cartoon_esirkepov") or static_parameters.current_filter != "none":
-            raise ValueError("Cartoon requires unfiltered direct or cartoon_esirkepov current")
+        if static_parameters.current_deposition not in ("direct", "GR_direct", "esirkepov") or static_parameters.current_filter != "none":
+            raise ValueError("Cartoon requires unfiltered direct or esirkepov current")
         if static_parameters.boundary_conditions != (3, 0, 0):
             raise ValueError("Spherical Cartoon uses constant outer x and periodic support y/z field codes")
         if static_parameters.particle_boundary_conditions != (2, 0, 0):

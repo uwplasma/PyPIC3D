@@ -252,16 +252,17 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
     zero = tuple(jnp.zeros_like(value) for value in D)
     current = zero
     history_deposition = GR_direct_deposition
-    if static_parameters.current_deposition == "cartoon_esirkepov":
-        from PyPIC3D.relativity.spherical_symmetry import shell_trajectory_current, shell_history_current
-        history_deposition = shell_history_current
-        # Input D carries the original charge. Apply startup transfers once,
-        # before seeding a common-time field and its preceding history.
-        capture_J, captured, escaped = shell_trajectory_current(
-            initial_particles, initial_particles, bounded, particles, species, zero, static_parameters, native_parameters)
-        D = tuple(value - 4*jnp.pi*h*j for value, j in zip(D, capture_J))
     if static_parameters.solver == "dynamic_metric_spherical_sym":
-        if static_parameters.current_deposition != "cartoon_esirkepov":
+        if static_parameters.current_deposition == "esirkepov":
+            from PyPIC3D.relativity.spherical_symmetry import shell_transfer_flux, shell_flux_current, shell_history_current
+            history_deposition = shell_history_current
+            # Input D carries the original charge. At startup only the transfer
+            # contributes, with the same transverse support as the initial D.
+            flux, captured, escaped = shell_transfer_flux(
+                initial_particles, initial_particles, bounded, particles, species, static_parameters, native_parameters)
+            capture_J = shell_flux_current(flux, zero, static_parameters, native_parameters, initial_D=True)
+            D = tuple(value - 4*jnp.pi*h*j for value, j in zip(D, capture_J))
+        else:
             captured = 0.
             escaped = shell_charge(initial_particles.active & ~bounded.active, species)
         # The early initialization mask, if used, was already counted.
@@ -319,7 +320,7 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
         # particles removed by its new lapse or by an earlier boundary event.
     zero = tuple(jnp.zeros_like(value) for value in D)
     history_deposition = GR_direct_deposition
-    if static_parameters.current_deposition == "cartoon_esirkepov":
+    if static_parameters.solver == "dynamic_metric_spherical_sym" and static_parameters.current_deposition == "esirkepov":
         from PyPIC3D.relativity.spherical_symmetry import shell_history_current
         history_deposition = shell_history_current
     generators = []

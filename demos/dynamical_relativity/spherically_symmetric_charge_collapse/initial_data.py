@@ -48,7 +48,7 @@ def spherical_star_grid(nr):
     static = build_static_parameters(dict(
         name=DIRECTORY.name, output_dir=str(DIRECTORY), solver="dynamic_metric_spherical_sym",
         metric="numerical", particle_pusher="hybrid_boris_geodesic",
-        current_deposition="cartoon_esirkepov",
+        current_deposition="esirkepov",
         puncture_charge_transfer=True,
         shape_factor=2, guard_cells=4, tile_shape=(nr, 1, 1), Nx=nr, Ny=1, Nz=1,
         boundary_conditions=(3, 0, 0), particle_boundary_conditions=(BC_ABSORBING, 0, 0),

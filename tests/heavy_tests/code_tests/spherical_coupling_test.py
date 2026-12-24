@@ -83,7 +83,7 @@ class SphericalCouplingTests(unittest.TestCase):
 
         static, dynamic = spherical_state()
         static = static._replace(lapse_deleting=True, puncture_charge_transfer=True,
-                                 current_deposition="cartoon_esirkepov", metric_backreaction=False)
+                                 current_deposition="esirkepov", metric_backreaction=False)
         r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
         initial_lapse = compact_field(.06 + .2*r**2)
         final_lapse = compact_field(jnp.full_like(r, .05))
@@ -119,7 +119,9 @@ class SphericalCouplingTests(unittest.TestCase):
         assert jnp.isclose(fields[0][0][face], q, rtol=1.e-12, atol=0.)
         assert jnp.isclose(-4*jnp.pi*(dt/2)*fields[2][0][face], q, rtol=1.e-12, atol=0.)
         assert max(diag["shell_charge_error"]) < 1.e-18
-        assert diag["continuity"][0] == 0. and jnp.isfinite(diag["continuity"][1])
+        assert max(diag["yee_charge_error"]) < 1.e-18
+        assert max(diag["continuity"]) < 1.e-12
+        assert diag["max_cell_displacement"] == 0.
         particles, fields, dynamic, diag = step(particles, fields, dynamic)
         assert dynamic.bssn_parameters.puncture_charge == 2*q
         assert jnp.all(fields[2][0] == 0.)
@@ -130,7 +132,7 @@ class SphericalCouplingTests(unittest.TestCase):
         from PyPIC3D.relativity.spherical_symmetry import compact_field
 
         static, dynamic = spherical_state()
-        static = static._replace(lapse_deleting=True, current_deposition="cartoon_esirkepov",
+        static = static._replace(lapse_deleting=True, current_deposition="esirkepov",
                                  metric_backreaction=False)
         r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
         first = compact_field(.06 + .2*r**2)
@@ -154,6 +156,8 @@ class SphericalCouplingTests(unittest.TestCase):
         assert not jnp.any(particles.active)
         assert min(diag["continuity"]) > 0., diag
         assert min(diag["shell_charge_error"]) > 0., diag
+        assert jnp.allclose(jnp.array(diag["yee_charge_error"]), jnp.array(diag["shell_charge_error"]),
+                            rtol=0., atol=1.e-14)
         assert dynamic.bssn_parameters.lapse_deleted_charge == -.5
         assert dynamic.bssn_parameters.puncture_charge == dynamic.bssn_parameters.escaped_charge == 0.
         assert jnp.all(fields[2][0] == 0.)
@@ -165,7 +169,7 @@ class SphericalCouplingTests(unittest.TestCase):
         from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric, rephase_pic_state
 
         static, dynamic = spherical_state()
-        static = static._replace(current_deposition="cartoon_esirkepov")
+        static = static._replace(current_deposition="esirkepov")
         x = jnp.array([.77, 0., 0.]).reshape(1,1,1,1,1,3)
         u = jnp.array([.12, 0., 0.]).reshape(x.shape)
         p = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
@@ -175,6 +179,8 @@ class SphericalCouplingTests(unittest.TestCase):
         p, fields, dynamic = initialize_dynamical_relativity(p, species, fields, static, dynamic)
         ray = (0,0,0,slice(4,-4),4,4)
         J0 = fields[2][0][ray]
+        Jy0 = fields[2][1][ray]
+        assert jnp.max(jnp.abs(Jy0)) > 0.
         h = fields[7][3]
         assert jnp.max(jnp.abs(J0)) > 0.
         assert jnp.allclose(fields[7][0][0][ray], 4*jnp.pi*h*J0, rtol=1.e-13, atol=1.e-15)
@@ -189,6 +195,7 @@ class SphericalCouplingTests(unittest.TestCase):
         p, fields = rephase(p, fields)
         assert jnp.all(fields[0][0][ray] == 0.)
         assert jnp.allclose(fields[2][0][ray], .5*J0, rtol=1.e-12, atol=1.e-14)
+        assert jnp.allclose(fields[2][1][ray], .5*Jy0, rtol=1.e-12, atol=1.e-14)
         assert jnp.allclose(fields[7][0][0][ray], 4*jnp.pi*h*.5*J0, rtol=1.e-12, atol=1.e-14)
 
     def test_one_cell_check_sees_transverse_motion_before_folding(self):
@@ -209,8 +216,42 @@ class SphericalCouplingTests(unittest.TestCase):
         # The radial displacement alone would miss this violation.
         assert bool(jnp.all(jnp.abs(after.x[..., 0]-particles.x[..., 0]) < dynamic.dx))
 
+    def test_esirkepov_motion_limit_before_and_after_folding(self):
+        from unittest.mock import patch
+        from PyPIC3D.solvers.GR_yee import time_loop
+
+        static, dynamic = spherical_state()
+        static = static._replace(current_deposition="esirkepov")
+        zero = empty_tiled_vector(static, dynamic)
+        x = jnp.array([.09, 0., 0.]).reshape(1,1,1,1,1,3)
+        p = TiledParticles(x, jnp.zeros_like(x), jnp.ones(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
+        fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
+        p, fields, dynamic = initialize_dynamical_relativity(p, species, fields, static, dynamic)
+        fields = fields[:7] + (fields[7][:2], fields[8])
+
+        # The diagonal exceeds one cell in radius only. A reflected push
+        # can exceed one cell in x while changing the radius very little.
+        def push_to(endpoint):
+            pushed = p._replace(x=endpoint.reshape(x.shape))
+            with patch.object(time_loop, "hybrid_boris_geodesic_push", return_value=(pushed, p)):
+                result = time_loop_static_metric(p, species, fields, static, dynamic,
+                                                 return_diagnostics=True, return_displacement=True)
+            return result[2].invalid_push, result[3]
+
+        step = jax.jit(push_to)
+        for endpoint in ([.19, 0., 0.], [.19001, 0., 0.], [.18, .09, .09], [-.12, 0., 0.]):
+            endpoint = jnp.array(endpoint)
+            invalid, displacement = step(endpoint)
+            raw = jnp.max(jnp.abs(endpoint - x))
+            folded = jnp.abs(jnp.linalg.norm(endpoint) - .09)
+            expected = jnp.maximum(raw, folded)/dynamic.dx
+            assert jnp.isclose(displacement, expected, rtol=0., atol=1.e-14)
+            assert bool(invalid) == bool(expected > 1. + 1.e-12)
+
     def test_matter_backreaction_and_halfstep_continuity_diagnostics(self):
         static, dynamic = spherical_state()
+        static = static._replace(current_deposition="esirkepov")
         zero = empty_tiled_vector(static, dynamic)
         x = jnp.array((.75, 0., 0.)).reshape(1, 1, 1, 1, 1, 3)
         u = jnp.array((.1, .02, .03)).reshape(x.shape)
@@ -225,6 +266,8 @@ class SphericalCouplingTests(unittest.TestCase):
         assert bool(jnp.max(jnp.abs(dynamic.bssn_parameters.state.trace_K)) > 0.)
         assert bool(jnp.max(jnp.abs(fields[2][0])) > 0.)
         assert len(continuity["continuity"]) == 2
+        assert max(continuity["yee_charge_error"]) < 1.e-18
+        assert max(continuity["shell_charge_error"]) < 1.e-18
         assert float(continuity["max_cell_displacement"]) < 1.
         for leaf in jax.tree.leaves((particles, fields, dynamic, continuity)):
             assert bool(jnp.all(jnp.isfinite(leaf)))
@@ -244,6 +287,23 @@ class SphericalCouplingTests(unittest.TestCase):
             assert static.lapse_deleting and static.lapse_threshold == .1
             assert dynamic.bssn_parameters.state.lapse.shape == (28, 1, 1)
             assert bool(jnp.isclose(dynamic.grids.center[0][1], .05, atol=1.e-14))
+
+    def test_spherical_current_selection(self):
+        from PyPIC3D.initialization import initialize_simulation
+
+        with tempfile.TemporaryDirectory() as directory:
+            params = dict(solver="dynamic_metric_spherical_sym", output_dir=directory,
+                          particle_x_bc="absorbing", Nx=24, x_wind=2.4, Nt=1, dt=.01, lapse_deleting=True)
+            for method, expected in (("GR_direct_deposition", "GR_direct"), ("esirkepov", "esirkepov")):
+                params.update(current_calculation=method)
+                _, _, _, static, *_ = initialize_simulation({"simulation_parameters": params.copy()})
+                assert static.current_deposition == expected
+            for invalid in (dict(current_calculation="cartoon_esirkepov"),
+                            dict(current_calculation="GR_direct_deposition", puncture_charge_transfer=True),
+                            dict(lapse_deleting=False, puncture_charge_transfer=True),
+                            dict(filter_j="digital")):
+                with self.assertRaises(ValueError):
+                    initialize_simulation({"simulation_parameters": {**params, **invalid}})
 
     def test_shell_endpoints_with_and_without_diagnostics(self):
         from unittest.mock import patch
@@ -267,7 +327,7 @@ class SphericalCouplingTests(unittest.TestCase):
         end = p._replace(x=x.at[..., 0].set(jnp.array([.42, 2.42, .75, jnp.nan])),
                          u=p.u.at[..., 2, 0].set(jnp.inf))
         with patch.object(time_loop, "hybrid_boris_geodesic_push", return_value=(end, p)):
-            for method in ("GR_direct", "cartoon_esirkepov"):
+            for method in ("GR_direct", "esirkepov"):
                 for report in (False, True):
                     result = time_loop_static_metric(p, species, frozen, static._replace(current_deposition=method),
                                                      d, shell_start=p, return_displacement=report)
@@ -300,10 +360,11 @@ class SphericalCouplingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             result = run_PyPIC3D({"simulation_parameters": dict(
                 solver="dynamic_metric_spherical_sym", output_dir=folder,
-                Nx=24, x_wind=2.4, Nt=1, dt=.01)})
+                current_calculation="esirkepov", Nx=24, x_wind=2.4, Nt=1, dt=.01)})
             static = result[0]
             assert static_parameters_for_output(static)["solver"] == "dynamic_metric_spherical_sym"
-            for name in ("continuity_max", "max_cell_displacement", "gauss_max", "divB_max", "lapse_deleted_charge"):
+            for name in ("continuity_max", "shell_charge_error_max", "yee_charge_error_max",
+                         "max_cell_displacement", "gauss_max", "divB_max", "lapse_deleted_charge"):
                 lines = (Path(folder)/"data"/(name+".txt")).read_text().splitlines()
                 assert len(lines) >= 1
                 for line in lines:

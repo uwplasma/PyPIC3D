@@ -39,12 +39,11 @@ def gather_shape_orders(location, static_parameters):
     """
     Gather orders for one component under the run's current deposition scheme.
 
-    Galerkin gathering is the adjoint of Esirkepov deposition only.  The direct
-    and ``GR_direct`` scatters are built against the full-order gather, so they
-    keep the uniform shape order.
+    Only Cartesian Esirkepov uses the Galerkin gather. Spherical Cartoon
+    retains full order so opposite transverse half-faces cancel on the ray.
     """
     shape_order = static_parameters.shape_factor
-    if static_parameters.current_deposition != "esirkepov":
+    if static_parameters.current_deposition != "esirkepov" or static_parameters.solver == "dynamic_metric_spherical_sym":
         return shape_order
     return galerkin_ordering(location, shape_order)
 
