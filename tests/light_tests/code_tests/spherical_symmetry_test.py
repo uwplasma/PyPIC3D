@@ -180,20 +180,43 @@ class SphericalSymmetryTests(unittest.TestCase):
                 assert bool(jnp.allclose(result.lapse, 0., rtol=0., atol=1.e-13))
                 assert bool(jnp.allclose(result.trace_K, 0., rtol=0., atol=1.e-13))
 
-    def test_radial_linear_vector_at_native_yee_coordinates(self):
+    def test_refresh_preserves_radial_faces_exactly(self):
+        static, dynamic = spherical_state(nr=64, dx=.025)
+        g, nr = static.guard_cells, static.tile_shape[0]
+        ray = (0, 0, 0, slice(g, g+nr), g, g)
+        # A nonbinary dx can move the interpolation coordinate off an integer.
+        profile = jnp.sin(1.2*jnp.arange(nr))
+        zero = empty_tiled_vector(static, dynamic)
+        vector = (zero[0].at[ray].set(profile), *zero[1:])
+        refresh = jax.jit(lambda v: refresh_vector(v, static, D_FIELD_LOCATIONS))
+        result = refresh(vector)
+        assert jnp.array_equal(result[0][ray], profile)
+        assert jnp.array_equal(refresh(result)[0][ray], profile)
+        assert jnp.allclose(result[0][0, 0, 0, :g-1, g, g], -profile[:g-1][::-1], rtol=0., atol=1.e-14)
+        assert result[0][0, 0, 0, g-1, g, g] == 0.
+        outer = nr + jnp.arange(1, g+1)
+        assert jnp.allclose(result[0][0, 0, 0, -g:, g, g], profile[-1]*(nr/outer)**2, rtol=0., atol=1.e-14)
+
+    def test_radial_vector_at_native_yee_coordinates(self):
         static, dynamic = spherical_state()
         vector = empty_tiled_vector(static, dynamic)
-        profile = dynamic.grids.tiled_vertex_grid[0][0, 0, 0, 4:-4]
-        vector = (vector[0].at[0, 0, 0, 4:-4, 4, 4].set(profile), *vector[1:])
-        result = jax.jit(lambda v: refresh_vector(v, static, D_FIELD_LOCATIONS))(vector)
-        # Away from the asymptotic continuation a linear radial vector is
-        # exactly (x,y,z), including samples whose integer-radius grid hits 0.
-        for i, location in enumerate(D_FIELD_LOCATIONS):
-            axis = (dynamic.grids.tiled_vertex_grid if location[i] == "V" else dynamic.grids.tiled_center_grid)[i][0, 0, 0]
-            shape = [1, 1, 1]
-            shape[i] = axis.size
-            expected = jnp.broadcast_to(axis.reshape(shape), result[i].shape[-3:])
-            assert bool(jnp.allclose(result[i][0, 0, 0, 1:16, 2:7, 2:7], expected[1:16, 2:7, 2:7], rtol=1.e-12, atol=1.e-12))
+        center, vertex = dynamic.grids.tiled_center_grid, dynamic.grids.tiled_vertex_grid
+        faces = vertex[0][0, 0, 0, 4:-4]
+        refresh = jax.jit(lambda v: refresh_vector(v, static, D_FIELD_LOCATIONS))
+        # For Jr = r³ the projection leaves a factor of r², so using a common
+        # radius for the three staggerings fails even with the correct direction.
+        for power in (1, 3):
+            native = vector[0].at[0, 0, 0, 4:-4, 4, 4].set(faces**power)
+            result = refresh((native, *vector[1:]))
+            for i in range(3):
+                axes = [(vertex if a == i else center)[a][0, 0, 0] for a in range(3)]
+                x, y, z = jnp.meshgrid(*axes, indexing="ij")
+                expected = (x, y, z)[i]
+                if power == 3:
+                    expected = expected * (x*x + y*y + z*z)
+                # Stay inside the polynomial part of the profile, including r = 0.
+                assert jnp.allclose(result[i][0, 0, 0, 1:16, 2:7, 2:7], expected[1:16, 2:7, 2:7],
+                                    rtol=1.e-12, atol=1.e-12)
 
     def test_tangential_stress_and_radial_direct_current(self):
         static, dynamic = spherical_state()

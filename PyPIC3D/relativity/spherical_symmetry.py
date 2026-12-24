@@ -70,22 +70,18 @@ def compact_field(positive):
     return reflect(positive, parity, axis=-1, count=4)[..., :, None, None]
 
 
-def sample_profile(positive, radius, dx, *, offset=.5, parity=1., asymptotic=0., power=1):
-    """Use JAX_BSSN interpolation on half-cell or integer-radius samples.
-
-    Extend the same asymptotic continuation through the PIC outer guards.
-    Integer-radius odd vectors have an explicit zero at the origin; mirroring
-    a half-cell stencil there would displace the parity boundary by dx/2.
-    """
+def extend_profile(positive, dx, *, offset, asymptotic=0., power=1):
+    """Continue a radial profile through the PIC outer guards and interpolation stencil."""
     edge = (positive.shape[-1] - 1 + offset) * dx
     outside = edge + dx * jnp.arange(1, 9)
     tail = asymptotic + (positive[..., -1:] - asymptotic) * (edge / outside)**power
-    extended = jnp.concatenate((positive, tail), axis=-1)
-    if offset == .5:
-        return radial_interpolate(extended, radius, dx, parity, asymptotic)
-    origin = jnp.zeros_like(extended[..., :1])
-    signed = jnp.concatenate((parity * extended[..., :4][..., ::-1], origin, extended), axis=-1)
-    return lagrange6_nonperiodic(signed, radius / dx + 4., axis=-1)
+    return jnp.concatenate((positive, tail), axis=-1)
+
+
+def sample_profile(positive, radius, dx, *, parity=1., asymptotic=0.):
+    """Interpolate half-cell BSSN samples with their radial parity."""
+    extended = extend_profile(positive, dx, offset=.5, asymptotic=asymptotic)
+    return radial_interpolate(extended, radius, dx, parity, asymptotic)
 
 
 def reconstruct_field(field, x, y, z, dx, asymptotic=0.):
@@ -129,9 +125,11 @@ def build_metric(state, static, dynamic):
                      sample(("C", "C", "C")), sample(("V", "V", "V")))
 
 
-def refresh_vector(vector, static, locations, *, magnetic=False):
+def refresh_vector(vector, static, locations, *, magnetic=False, profile=None):
     """Fill Cartesian Yee support from the authoritative radial profile.
 
+    Currents supply the deposited profile directly. For D the positive
+    x faces already contain the updated radial values.
     A regular spherical magnetic field is zero (no magnetic monopole).
     Electric/current profiles are densities in a Cartesian chart: rotations
     have unit determinant and require no additional metric rescaling.
@@ -140,16 +138,40 @@ def refresh_vector(vector, static, locations, *, magnetic=False):
         return tuple(jnp.zeros_like(value) for value in vector)
     g, nr = static.guard_cells, static.tile_shape[0]
     dx = static.bssn_evolution_parameters.dx
-    profile = vector[0][0, 0, 0, g:g+nr, g, g]
+    if profile is None:
+        profile = vector[0][0, 0, 0, g:g+nr, g, g]
+    else:
+        profile = jnp.asarray(profile, dtype=vector[0].dtype)
+
+    # The x faces lie at integer radii. Odd reflection places the origin at
+    # index g in the interpolation stencil and at g-1 in the Yee array.
+    extended = extend_profile(profile, dx, offset=1., power=2)
+    signed = jnp.concatenate((-extended[:g][::-1], jnp.zeros_like(profile[:1]), extended))
+
+    # In cell units the first center is (1/2, 0, 0). Each vertex is half
+    # a cell farther along its axis.
+    transverse = jnp.arange(-g, g+1)
+    center = (jnp.arange(-g, nr+g) + .5, transverse, transverse)
+    vertex = tuple(axis + .5 for axis in center)
     result = []
     for i, location in enumerate(locations):
-        axes = tuple((jnp.arange(n + 2*g) - g + (.5 if a == 0 else 0.) + .5*(loc == "V")) * dx
-                     for a, (n, loc) in enumerate(zip(static.tile_shape, location)))
-        x, y, z = jnp.broadcast_arrays(axes[0][:, None, None], axes[1][None, :, None], axes[2][None, None, :])
+        x, y, z = (axis*dx for axis in location_grid(center, vertex, location))
+        y, z = jnp.meshgrid(y, z, indexing="ij")
+        if i == 0:
+            # Only the x faces contain the known ray at y = z = 0.
+            column = y.size // 2
+            y, z = jnp.delete(y, column), jnp.delete(z, column)
+
+        # Interpolate and rotate at this component's own staggered faces.
+        x, y, z = x[:, None], y.ravel(), z.ravel()
         radius = jnp.sqrt(x*x + y*y + z*z)
-        radial = sample_profile(profile, radius, dx, offset=1., parity=-1., power=2)
-        direction = (x, y, z)[i] / jnp.where(radius > 0., radius, 1.)
-        result.append((radial * direction)[None, None, None])
+        radial = lagrange6_nonperiodic(signed, radius/dx + g)
+        rotation = transformation_matrix(x, y, z)
+        component = rotation[i, 0] * radial
+        if i == 0:
+            ray = signed[1:1+x.size, None]
+            component = jnp.concatenate((component[:, :column], ray, component[:, column:]), axis=1)
+        result.append(component.reshape(vector[i].shape))
     return tuple(result)
 
 
@@ -228,17 +250,9 @@ def fluid_velocity(particles, species, template, static, dynamic):
 
 def shell_flux_current(flux, template, static, dynamic):
     """Convert charge per unit time through each sphere to a densitized Yee current."""
-    g, nr = static.guard_cells, static.tile_shape[0]
-    dr = dynamic.dx
-    faces = (1 + jnp.arange(nr))*dr
+    faces = (1 + jnp.arange(static.tile_shape[0]))*dynamic.dx
     radial = flux/(4*jnp.pi*faces**2)
-    ray = (0, 0, 0, slice(g, g+nr), g, g)
-    zero = jnp.zeros_like(template[0])
-    native = zero.at[ray].set(radial)
-    Jx, Jy, Jz = refresh_vector((native, zero, zero), static, D_FIELD_LOCATIONS)
-
-    # Preserve the deposited face flux on the ray without interpolation roundoff.
-    return Jx.at[ray].set(radial), Jy, Jz
+    return refresh_vector(template, static, D_FIELD_LOCATIONS, profile=radial)
 
 
 def shell_current(current, particles, escaped, species, static, dynamic):
@@ -281,10 +295,7 @@ def direct_current(particles, species, template, metric, static, dynamic):
     value = jnp.where(particles.active.reshape(-1) & moving, charge * velocity, 0.)
     radial = deposit_profile(x[:, 0], value, static.tile_shape[0], dynamic.dx, static.shape_factor,
                              offset=1., parity=-1.)
-    current = tuple(jnp.zeros_like(v) for v in template)
-    g = static.guard_cells
-    current = (current[0].at[0, 0, 0, g:g+static.tile_shape[0], g, g].set(radial), *current[1:])
-    return refresh_vector(current, static, D_FIELD_LOCATIONS)
+    return refresh_vector(template, static, D_FIELD_LOCATIONS, profile=radial)
 
 
 def particle_sources(particles, species, metric, static, dynamic):
