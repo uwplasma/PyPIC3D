@@ -10,7 +10,7 @@ import jax.numpy as jnp
 from tests.kernel_fixtures import empty_tiled_vector
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
-from PyPIC3D.diagnostics.static_metric import shell_continuity_error
+from PyPIC3D.diagnostics.static_metric import shell_continuity_error, total_charge_density
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.punctures import Punctures, capture_particles
 from PyPIC3D.solvers.GR_yee.time_loop import time_loop_static_metric
@@ -110,6 +110,59 @@ class CartoonCurrentTests(unittest.TestCase):
                 assert jnp.all(J[1][ray] == J[2][ray])
                 defect = shell_continuity_error(old, new, J, species, static, dynamic, dynamic)
                 assert defect < 1.e-14, defect
+
+    def test_radial_gauss_law_through_shell_motion_and_capture(self):
+        from PyPIC3D.relativity.dynamical_relativity import initialize_dynamical_relativity
+
+        static, dynamic = spherical_state(nr=24, dx=.025)
+        static = static._replace(current_deposition="esirkepov", lapse_deleting=True)
+        origin = Punctures(jnp.zeros(1), jnp.zeros((1, 3)), jnp.ones(1, bool))
+        dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(punctures=origin))
+        g, nr = static.guard_cells, static.tile_shape[0]
+        ray = (0, 0, 0, slice(g, -g), g, g)
+        faces = (jnp.arange(nr)+1)*dynamic.dx
+        volume = 4*jnp.pi/3*jnp.diff(faces**3, prepend=0.)
+
+        q = .2
+        x = jnp.array([1.5*dynamic.dx, 0., 0.]).reshape(1, 1, 1, 1, 1, 3)
+        u = jnp.array([-4., 0., 0.]).reshape(x.shape)
+        particles = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.array([q]), jnp.ones(1), jnp.ones(1), jnp.ones((1, 3), bool))
+
+        # TSC at the second cell center gives these shell charges. Seed r²D = Q_enclosed once.
+        shells = jnp.zeros(nr).at[:3].set(q*jnp.array([.125, .75, .125]))
+        zero = empty_tiled_vector(static, dynamic)
+        Dx = zero[0].at[ray].set(jnp.cumsum(shells)/faces**2)
+        D = (Dx, zero[1], zero[2])
+        fields = (D, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
+        particles, fields, dynamic = initialize_dynamical_relativity(particles, species, fields, static, dynamic)
+
+        # Use the staggered PIC interval and history while holding the metric fixed.
+        dynamic = dynamic._replace(dt=fields[7][3])
+        fields = fields[:7] + (fields[7][:2], fields[8])
+
+        def radial_gauss(particles, fields, dynamic):
+            rho = total_charge_density(particles, species, fields[3], static, dynamic)[ray]
+            flux = faces**2*fields[0][0][ray]
+            return 4*jnp.pi*(jnp.diff(flux, prepend=0.)/volume - rho)
+
+        initial = radial_gauss(particles, fields, dynamic)
+        assert jnp.max(jnp.abs(initial)) < 1.e-9
+        for step in range(1, 100):
+            particles, fields, tracker = time_loop_static_metric(
+                particles, species, fields, static, dynamic, punctures=dynamic.bssn_parameters.punctures)
+            dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(punctures=tracker))
+            residual = radial_gauss(particles, fields, dynamic)
+            assert jnp.max(jnp.abs(residual)) < 1.e-9, (step, residual)
+            assert jnp.max(jnp.abs(residual - initial)) < 1.e-9, (step, residual - initial)
+
+            if step == 1:
+                assert particles.active.item() and 0. < particles.x[..., 0].item() < 1.5*dynamic.dx
+                assert tracker.charge[0] == 0.
+            # Require capture by the penultimate step and retention on the last.
+            if step >= 3:
+                assert not particles.active.item()
+                assert tracker.charge[0] == q
 
     def test_spherical_gather_keeps_transverse_symmetry(self):
         from PyPIC3D.pusher.hybrid_boris_geodesic import gather_vector
