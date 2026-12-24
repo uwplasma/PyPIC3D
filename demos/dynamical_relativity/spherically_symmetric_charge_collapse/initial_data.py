@@ -23,13 +23,13 @@ from JAX_BSSN.bssn.constraints import compute_hamiltonian_constraint
 from JAX_BSSN.cartoon.spherical_symmetry.reconstruction import reconstruct_cartoon_support
 from JAX_BSSN.evolution.time_evolve import enforce_algebraic_constraints
 from PyPIC3D.boundary_conditions.grid_and_stencil import BC_ABSORBING
-from PyPIC3D.diagnostics.static_metric import divergence
+from PyPIC3D.diagnostics.static_metric import spherical_gauss_residual
 from PyPIC3D.relativity.bssn_parameters import build_bssn_parameters
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric
 from PyPIC3D.relativity.energy_momentum_tensor import electromagnetic_moments
 from PyPIC3D.relativity.hamiltonian import hamiltonian_residual, solve_hamiltonian_constraint
-from PyPIC3D.relativity.spherical_symmetry import compact_field, deposit_profile, refresh_vector
+from PyPIC3D.relativity.spherical_symmetry import compact_field, deposit_profile, refresh_vector, shell_integrals
 from PyPIC3D.utilities.grids import build_yee_grid, build_tiled_yee_grids
 from PyPIC3D.utilities.parameters import build_static_parameters, build_dynamic_parameters
 
@@ -107,8 +107,8 @@ def load_dust(count=SHELLS_PER_BAND):
     return .5*(left + right), weight
 
 
-def radial_stencil(nr, *, mass_column=False):
-    """CSR indices and independent probes for a local radial operator.
+def radial_stencil(nr):
+    """CSR indices and independent probes for the dust preconditioner.
 
     A 33-column coloring separates all overlapping interpolation and derivative
     stencils. The mass scale affects the whole star and needs its own probe.
@@ -116,18 +116,17 @@ def radial_stencil(nr, *, mass_column=False):
     """
     half_width = 16
     width = 2*half_width + 1
-    size = nr + int(mass_column)
+    size = nr + 1
     column = jnp.arange(size, dtype=jnp.int32)
     band = column[:, None] + jnp.arange(-half_width, half_width+1, dtype=jnp.int32)
     keep = (band >= 0) & (band < nr)
-    if mass_column:
-        band = jnp.column_stack((band, jnp.full_like(column, nr)))
-        keep = jnp.column_stack((keep, jnp.ones(size, dtype=bool)))
+    band = jnp.column_stack((band, jnp.full_like(column, nr)))
+    keep = jnp.column_stack((keep, jnp.ones(size, dtype=bool)))
     rows, slots = jnp.nonzero(keep)
     cols = band[rows, slots]
     indptr = jnp.concatenate((jnp.zeros(1, jnp.int32), jnp.cumsum(keep.sum(axis=1), dtype=jnp.int32)))
     colors = jnp.where(column == nr, width, column % width)
-    probes = (jnp.arange(width + int(mass_column))[:, None] == colors).astype(jnp.float64)
+    probes = (jnp.arange(width + 1)[:, None] == colors).astype(jnp.float64)
     return rows, cols, indptr, colors, probes
 
 
@@ -138,36 +137,15 @@ def radial_matrix(product, stencil):
     return response[colors[cols], rows], cols, indptr
 
 
-def electric_from_profile(profile, static):
-    """Rotate the densitized radial face field onto all three Yee supports."""
-    zero = jnp.zeros((1, 1, 1, profile.size+8, 9, 9), dtype=profile.dtype)
-    radial = zero.at[0, 0, 0, 4:-4, 4, 4].set(profile)
-    return refresh_vector((radial, zero, zero), static, D_FIELD_LOCATIONS)
-
-
-def gauss_operator(static, dynamic):
-    """Assemble the fixed map from radial D faces to the native C divergence."""
-    nr = static.tile_shape[0]
-
-    def native_divergence(profile):
-        D = electric_from_profile(profile, static)
-        return divergence(D, dynamic)[0, 0, 0, 4:-4, 4, 4]
-
-    stencil = radial_stencil(nr)
-    data, cols, indptr = radial_matrix(native_divergence, stencil)
-    probe = jnp.sin(jnp.arange(nr)*.37)
-    assembled = jnp.zeros_like(probe).at[stencil[0]].add(data*probe[cols])
-    error = jnp.max(jnp.abs(assembled - native_divergence(probe)))
-    if not float(error) < 1.e-10:
-        raise RuntimeError(f"Gauss operator disagrees with the native divergence: {error}")
-    return data, cols, indptr
-
-
-def solve_electric_field(radius, charges, gauss, static, dynamic):
-    """Deposit fixed shell charges and solve for the densitized Yee field."""
-    nr = static.tile_shape[0]
-    rho_q = deposit_profile(radius, charges, nr, dynamic.dx, static.shape_factor)
-    return electric_from_profile(spsolve(*gauss, 4*jnp.pi*rho_q), static)
+def solve_electric_field(radius, charges, static, dynamic):
+    """Initialize the radial Gauss law preserved by the shell current."""
+    nr, dr = static.tile_shape[0], dynamic.dx
+    shell_charge = shell_integrals(radius, charges, nr, dr, static.shape_factor)
+    # Each positive x face encloses its own shell and all shells inside it.
+    faces = (jnp.arange(nr) + 1)*dr
+    D_r = jnp.cumsum(shell_charge)/faces**2
+    zero = jnp.zeros((1, 1, 1, nr+8, 9, 9), dtype=D_r.dtype)
+    return refresh_vector((zero, zero, zero), static, D_FIELD_LOCATIONS, profile=D_r)
 
 
 def build_initial_data(nr, count=SHELLS_PER_BAND):
@@ -181,8 +159,7 @@ def build_initial_data(nr, count=SHELLS_PER_BAND):
     particle_R, weights = load_dust(count)
     fractions = jnp.repeat(weights, count)
     charges = CHARGE*fractions
-    gauss = gauss_operator(static, dynamic)
-    stencil = radial_stencil(nr, mass_column=True)
+    stencil = radial_stencil(nr)
     ray = (slice(4, None), 4, 4)
 
     def geometry(values):
@@ -197,7 +174,7 @@ def build_initial_data(nr, count=SHELLS_PER_BAND):
         state, radius = geometry(values)
         rho = psi**-6 * deposit_profile(radius, mass*fractions, nr, dr, static.shape_factor)
         if include_electric:
-            D = solve_electric_field(radius, charges, gauss, static, dynamic)
+            D = solve_electric_field(radius, charges, static, dynamic)
             zero = tuple(jnp.zeros_like(v) for v in D)
             dd, _, _ = electromagnetic_moments(D, zero, static)
             rho += psi**-8 * jnp.einsum("ii...->...", dd)[4:, 0, 0] / (8*jnp.pi)
@@ -218,7 +195,7 @@ def build_initial_data(nr, count=SHELLS_PER_BAND):
 
     def preconditioner(values):
         # Only the dust Jacobian is local. GMRES still differentiates through
-        # the moving shells, the full Gauss solve and the electric energy.
+        # the moving shells, the enclosed charge and the electric energy.
         _, tangent = jax.linearize(dust_residual, values)
         matrix = radial_matrix(tangent, stencil)
         return lambda rhs: spsolve(*matrix, rhs)
@@ -233,7 +210,7 @@ def build_initial_data(nr, count=SHELLS_PER_BAND):
         raise RuntimeError(f"Initial constraints failed, linear residuals: {history['linear_residual'][:iterations]}")
 
     state, radius = geometry(values)
-    D = solve_electric_field(radius, charges, gauss, static, dynamic)
+    D = solve_electric_field(radius, charges, static, dynamic)
     mass = values[-1]
     print(f"Species mass = {float(mass):.17g}, charge = {CHARGE}", flush=True)
     for i, w in enumerate(weights, 1):
@@ -267,10 +244,12 @@ def save_initial_data(config, static, dynamic, state, radius, mass, weights, D, 
     adm = 2*r[-1]*(jnp.sqrt(1/W[-1] + (charge/(2*r[-1]))**2) - 1)
 
     rho_q = deposit_profile(radius.ravel(), charges, nr, dr, static.shape_factor)
-    gauss = divergence(D, dynamic)[0, 0, 0, 4:-4, 4, 4] - 4*jnp.pi*rho_q
     D_r = D[0][0, 0, 0, 4:-4, 4, 4]
-    exterior = (r + .5*dr) > surface_r + 2*dr
-    if not (abs(charge/adm - CHARGE/ADM_MASS) < 1.e-12 and jnp.all(D_r[exterior] > 0)):
+    gauss = spherical_gauss_residual(D_r, rho_q, dr)
+    faces = (jnp.arange(nr) + 1)*dr
+    exterior = faces > surface_r + 2*dr
+    if not (abs(charge/adm - CHARGE/ADM_MASS) < 1.e-12 and
+            jnp.allclose(faces[exterior]**2 * D_r[exterior], charge, rtol=1.e-12, atol=0.)):
         raise RuntimeError("Incorrect initial Q/M or exterior displacement")
 
     # Dust at rest contributes W^3 times the coordinate mass density.

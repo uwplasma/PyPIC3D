@@ -63,8 +63,13 @@ The ``gauge`` setting selects the lapse slicing condition.
      + \beta^{i}\partial_i\alpha.
 
 Set ``gauge = "cosmological"`` in ``[metric]`` to select JAX_BSSN gauge 2.
-At each Runge--Kutta stage, JAX_BSSN computes :math:`\bar K` as the proper-volume
-mean of :math:`K` over the full domain, including all owned nodes in tiled runs.
+At each Runge--Kutta stage, :math:`\bar K` is the proper-volume mean of
+:math:`K` over the full domain, including all owned nodes in tiled runs.
+For spherical Cartoon, PyPIC3D averages over the physical radial shells
+before reconstructing Cartesian support. Each shell contributes its
+coordinate volume :math:`4\pi(r_{\rm out}^3-r_{\rm in}^3)/3` times
+:math:`\sqrt{\det\tilde\gamma}/W^3` using the stage metric and the
+JAX_BSSN floor for :math:`W`. Parity ghosts carry no volume.
 Spatially uniform :math:`K` therefore gives zero bulk slicing source.
 
 The shift uses a single-variable Gamma driver:
@@ -263,7 +268,10 @@ Constraint norms are computed from synchronized common-time sources, printed at
 
 The electromagnetic constraints --- the densitized Gauss residual
 :math:`\nabla\cdot D-4\pi\rho` and :math:`\nabla\cdot B` --- are reported
-alongside them, using the retained synchronized ``B``.
+alongside them, using the retained synchronized ``B``. In spherical Cartoon,
+``gauss_max.txt`` records the largest absolute local Gauss residual on the
+physical shells. The electric flux uses the radial faces and the source
+includes active shells and captured charge.
 
 
 A generalization of the work energy theorem in curved spacetime is 

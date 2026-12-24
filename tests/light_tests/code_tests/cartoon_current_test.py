@@ -7,10 +7,13 @@ from itertools import product
 import jax
 import jax.numpy as jnp
 
+from demos.dynamical_relativity.spherically_symmetric_charge_collapse.initial_data import solve_electric_field
 from tests.kernel_fixtures import empty_tiled_vector
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
-from PyPIC3D.diagnostics.static_metric import shell_continuity_error, total_charge_density
+from PyPIC3D.diagnostics.static_metric import (
+    electromagnetic_constraints, shell_continuity_error, spherical_gauss_residual, total_charge_density,
+)
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.punctures import Punctures, capture_particles
 from PyPIC3D.solvers.GR_yee.time_loop import time_loop_static_metric
@@ -129,13 +132,21 @@ class CartoonCurrentTests(unittest.TestCase):
         particles = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
         species = SpeciesConfig(jnp.array([q]), jnp.ones(1), jnp.ones(1), jnp.ones((1, 3), bool))
 
-        # TSC at the second cell center gives these shell charges. Seed r²D = Q_enclosed once.
+        # The demo must enclose the TSC shares at successive positive faces.
         shells = jnp.zeros(nr).at[:3].set(q*jnp.array([.125, .75, .125]))
         zero = empty_tiled_vector(static, dynamic)
-        Dx = zero[0].at[ray].set(jnp.cumsum(shells)/faces**2)
-        D = (Dx, zero[1], zero[2])
+        D = solve_electric_field(x[..., 0].ravel(), species.charge, static, dynamic)
+        assert jnp.allclose(faces**2 * D[0][ray], jnp.cumsum(shells), rtol=0., atol=1.e-14)
         fields = (D, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
         particles, fields, dynamic = initialize_dynamical_relativity(particles, species, fields, static, dynamic)
+
+        # A flux error on the first face enters the two adjacent shells with
+        # opposite signs. The last face contributes to the outermost shell.
+        delta = jnp.zeros(nr).at[0].set(.1).at[-1].set(-.2)
+        perturbed = (fields[0][0].at[ray].add(delta/faces**2), *fields[0][1:])
+        gauss, _ = electromagnetic_constraints(particles, species, (perturbed, *fields[1:]), static, dynamic)
+        expected = jnp.zeros(nr).at[0].set(.1).at[1].set(-.1).at[-1].set(-.2)
+        assert jnp.allclose(gauss[ray], 4*jnp.pi*expected/volume, rtol=1.e-13, atol=1.e-9)
 
         # Use the staggered PIC interval and history while holding the metric fixed.
         dynamic = dynamic._replace(dt=fields[7][3])
@@ -143,8 +154,12 @@ class CartoonCurrentTests(unittest.TestCase):
 
         def radial_gauss(particles, fields, dynamic):
             rho = total_charge_density(particles, species, fields[3], static, dynamic)[ray]
-            flux = faces**2*fields[0][0][ray]
-            return 4*jnp.pi*(jnp.diff(flux, prepend=0.)/volume - rho)
+            D_r = fields[0][0][ray]
+            residual = spherical_gauss_residual(D_r, rho, dynamic.dx)
+            flux = faces**2 * D_r
+            reference = 4*jnp.pi*(jnp.diff(flux, prepend=0.) - volume*rho)/volume
+            assert jnp.allclose(residual, reference, rtol=0., atol=1.e-10)
+            return residual
 
         initial = radial_gauss(particles, fields, dynamic)
         assert jnp.max(jnp.abs(initial)) < 1.e-9
@@ -215,7 +230,6 @@ class CartoonCurrentTests(unittest.TestCase):
                 dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(punctures=origin))
                 zero = empty_tiled_vector(static, dynamic)
                 metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
-                fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), metric, (zero, zero), jnp.array(False))
                 q = sign*.25
                 species = SpeciesConfig(sign*jnp.array([1., 1., -1.]), jnp.ones(3), jnp.array([.25, .125, .5]),
                                         jnp.ones((3,3), bool).at[1].set(False))
@@ -226,6 +240,9 @@ class CartoonCurrentTests(unittest.TestCase):
                 frozen = dx == .125
                 active = jnp.array([True, frozen, True]).reshape(x.shape[:-1])
                 old = TiledParticles(x, jnp.zeros_like(x), active)
+                charges = species.charge * species.weight * active.ravel()
+                D = solve_electric_field(x[..., 0].ravel(), charges, static, dynamic)
+                fields = (D, zero, zero, zero[0], zero[0], (zero, zero), metric, (D, zero), jnp.array(False))
 
                 def push(p, *args):
                     assert not p.active[0,0,0,1,0]
@@ -258,6 +275,15 @@ class CartoonCurrentTests(unittest.TestCase):
                 assert J[0][0,0,0,3,4,4] == 0.
                 defect = shell_continuity_error(old, end, J, species, static, dynamic, after)
                 assert defect < 1.e-14, defect
+                # Only the captured charge remains inside every positive face.
+                D_r = result[0][0][ray]
+                rho = total_charge_density(end, species, zero[0], static, after)[ray]
+                assert jnp.allclose(faces**2 * D_r, tracker.charge[0], rtol=0., atol=1.e-14)
+                # Compare in charge units across resolutions. The first shell's
+                # density residual amplifies flux roundoff as dx⁻³.
+                volume = 4*jnp.pi/3*jnp.diff(faces**3, prepend=0.)
+                residual = spherical_gauss_residual(D_r, rho, dx)
+                assert jnp.max(jnp.abs(residual)*volume/(4*jnp.pi)) < 1.e-14
 
     def test_reflection_and_escape_without_capture_or_diagnostics(self):
         static, dynamic = spherical_state()

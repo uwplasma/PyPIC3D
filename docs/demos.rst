@@ -292,7 +292,7 @@ iteration and a Robin outer condition, rather than starting flat.
 
 
 Spherically Symmetric Charged Collapse
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The spherical Cartoon solver evolves 108,000 charged dust shells on 4,000
 radial cells to ``t/M = 80``. Initially the ADM mass is one, ``Q/M = 0.2``
@@ -300,7 +300,13 @@ and the surface areal radius is ``10 M``. The Newton–GMRES initial solve
 matches two exterior conformal-factor values to Reissner–Nordström data.
 The reported interior Hamiltonian norm excludes the last row, which is
 replaced by the matching condition and reported separately. The evolution
-uses a Sommerfeld outer boundary.
+uses ordinary 1+log slicing and a Sommerfeld outer boundary.
+
+At each trial geometry, the initializer deposits the charge in each
+shell and sums outward from zero enclosed charge at the origin. At each
+positive radial face it sets :math:`r^2\mathcal{D}^x = Q_{\rm enclosed}`,
+where :math:`\mathcal{D}^x` is the densitized displacement. The trial
+field contributes to the Hamiltonian constraint through its electric energy.
 
 .. code-block:: bash
 
@@ -333,10 +339,20 @@ Each must be at most :math:`2\times10^{-12}`.
   transported through its faces (``shell_charge_error_max.txt``).
 
 The driver records the larger shell error over the two PIC half-steps at
-every step. Interpolation preserves the radial flux but need not satisfy
-the Cartesian discrete continuity equation. The comparison reports the
-Gauss residual separately. Interpolation of the electric displacement can
-leave a Gauss residual even when the shell charge balances.
+every step. At each snapshot, ``gauss_max.txt`` records the maximum absolute
+value of the local spherical Gauss residual
+
+.. math::
+
+   G_i = \frac{4\pi}{\Delta V_i}
+         \left[ (r^2\mathcal{D}^x)_{i+1/2} - (r^2\mathcal{D}^x)_{i-1/2} - Q_i \right].
+
+Here :math:`Q_i` includes captured charge deposited in the shell and
+:math:`\Delta V_i` is its coordinate volume. The comparison reports the
+peak, final and capture interval values without a cutoff on finite Gauss
+residuals. Earlier versions used Cartesian divergence for ``gauss_max``,
+so those values are not directly comparable.
+
 The comparison requires a resolved final apparent horizon and
 reports the exterior metric error for ``R >= 3 M`` alongside late-time drift.
 The Reissner–Nordström comparison assumes a stationary exterior.

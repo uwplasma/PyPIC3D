@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from JAX_BSSN.cartoon.interpolation import lagrange6_nonperiodic
 from JAX_BSSN.bssn.geometry import W_FLOOR_VALUE
 from JAX_BSSN.cartoon.spherical_symmetry.reconstruction import (
-    radial_interpolate, transformation_matrix, enforce_spherical_symmetry,
+    CARTOON_GHOST_CELLS, radial_interpolate, transformation_matrix, enforce_spherical_symmetry,
     reconstruct_cartoon_support, project_cartoon_rhs,
 )
 from JAX_BSSN.cartoon.symmetry import reflect
@@ -332,5 +332,21 @@ def reconstruct_sources(state, parameters, *profiles):
 
 
 def gravity_rhs(state, parameters, rho, momentum, stress):
+    slicing = {}
+    if parameters.gauge == 2:
+        from JAX_BSSN.bssn.shift_and_lapse import curvature_volume_integrals
+
+        # Use this RK stage's physical shells before reconstructing Cartesian support.
+        g = CARTOON_GHOST_CELLS
+        K = state.trace_K[g:]
+        W = state.conformal_factor[g:]
+        metric = enforce_spherical_symmetry(state).conformal_metric[:, :, g:]
+        edges = jnp.arange(K.shape[0]+1, dtype=K.dtype)*parameters.dx
+        # The common 4π/3 cancels in the proper-volume mean.
+        weights = jnp.diff(edges**3)[:, None, None]
+        integral_K, volume = curvature_volume_integrals(K, W, metric, weights)
+        slicing["mean_K"] = integral_K/volume
+
     support, sources = reconstruct_sources(state, parameters, rho, momentum, stress)
-    return project_cartoon_rhs(compute_bssn_rhs_with_matter(support, parameters, *sources))
+    rhs = compute_bssn_rhs_with_matter(support, parameters, *sources, **slicing)
+    return project_cartoon_rhs(rhs)

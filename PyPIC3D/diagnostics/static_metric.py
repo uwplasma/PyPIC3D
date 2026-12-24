@@ -29,11 +29,27 @@ def total_charge_density(particles, species, template, static, dynamic):
     return charge
 
 
+def spherical_gauss_residual(D_r, rho_q, dr):
+    """Gauss residual on physical shells from densitized face D and coordinate charge density."""
+    edges = jnp.arange(D_r.size + 1)*dr
+    volume = (4*jnp.pi/3)*jnp.diff(edges**3)
+    # The stored faces start at dr. The flux through the origin vanishes.
+    flux = edges[1:]**2 * D_r
+    return 4*jnp.pi*(jnp.diff(flux, prepend=0.)/volume - rho_q)
+
+
 def electromagnetic_constraints(particles, species, fields, static, dynamic):
     """Densitized Gauss residuals, with charge on C and magnetic divergence on V."""
     charge = total_charge_density(particles, species, fields[3], static, dynamic)
     magnetic = fields[7][2] if static.solver in DYNAMIC_METRIC_SOLVERS else fields[1]
-    return divergence(fields[0], dynamic) - 4 * jnp.pi * charge, divergence(magnetic, dynamic, forward=True)
+    if static.solver == "dynamic_metric_spherical_sym":
+        g = static.guard_cells
+        ray = (0, 0, 0, slice(g, -g), g, g)
+        residual = spherical_gauss_residual(fields[0][0][ray], charge[ray], dynamic.dx)
+        gauss = jnp.zeros_like(charge).at[ray].set(residual)
+    else:
+        gauss = divergence(fields[0], dynamic) - 4 * jnp.pi * charge
+    return gauss, divergence(magnetic, dynamic, forward=True)
 
 
 def continuity_residual(old, new, current, species, static, dynamic, *, after_dynamic=None):

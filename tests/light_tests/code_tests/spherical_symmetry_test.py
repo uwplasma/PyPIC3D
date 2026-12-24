@@ -138,6 +138,38 @@ class SphericalSymmetryTests(unittest.TestCase):
             assert bool(jnp.allclose(sample.lapse, 1., rtol=1.e-13, atol=1.e-13))
             assert bool(jnp.all(jnp.isfinite(sample.gamma)))
 
+    def test_cosmological_lapse_uses_current_physical_shells(self):
+        from PyPIC3D.relativity.spherical_symmetry import compact_field, gravity_rhs
+
+        static, dynamic = spherical_state(nr=12)
+        state = dynamic.bssn_parameters.state
+        params = static.bssn_evolution_parameters
+        r = jnp.arange(12) + .5
+        K = -.5 + .02*r
+        W = 1. + .01*r
+        # The spherical projection uses yy for both tangential entries.
+        tangential = 1. + .002*r**2
+        metric = state.conformal_metric.at[1, 1].set(compact_field(tangential))
+        state = state._replace(trace_K=compact_field(K), conformal_factor=compact_field(W),
+                               conformal_metric=metric)
+        sources = tuple(jnp.zeros_like(v) for v in (state.lapse, state.shift, state.traceless_K))
+
+        def lapse_rhs(stage, gauge):
+            rhs = gravity_rhs(stage, params._replace(gauge=gauge), *sources)
+            # Sommerfeld replaces the last RHS value, but its shell contributes to the mean.
+            return rhs.lapse[4:-1, 0, 0]
+
+        cosmological = jax.jit(lambda stage: lapse_rhs(stage, 2))
+        weights = (3*r**2 + .25)*tangential/W**3
+        for profile in (K, K.at[-1].add(.3)):
+            stage = state._replace(trace_K=compact_field(profile))
+            mean = jnp.sum(weights*profile)/jnp.sum(weights)
+            expected = -2*(profile[:-1] - mean)
+            assert jnp.allclose(cosmological(stage), expected, rtol=0., atol=2.e-12)
+            stage = stage._replace(trace_K=stage.trace_K.at[:4].set(100.))
+            assert jnp.allclose(cosmological(stage), expected, rtol=0., atol=2.e-12)
+        assert jnp.allclose(lapse_rhs(state, 1), -2*K[:-1], rtol=0., atol=2.e-12)
+
     def test_gravity_rhs_projects_interpolated_support_constraints(self):
         from PyPIC3D.relativity import spherical_symmetry as spherical
         static, dynamic = spherical_state()

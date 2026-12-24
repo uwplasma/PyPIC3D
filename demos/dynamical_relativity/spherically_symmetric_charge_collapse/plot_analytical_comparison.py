@@ -98,7 +98,7 @@ def read_slice(series, step, r):
 
 
 def diagnostics(times, steps, charge):
-    """Measure the signed charge budget and the charge balance in each shell."""
+    """Report the signed charge budget, shell continuity and local spherical Gauss residual."""
     def samples(name):
         t, values = np.loadtxt(DATA / (name + ".txt"), delimiter=",", ndmin=2).T
         if not (np.isfinite(t).all() and np.isfinite(values).all()):
@@ -115,6 +115,8 @@ def diagnostics(times, steps, charge):
     puncture = snapshots("puncture_charge")
     escaped = snapshots("escaped_charge")
     budget = np.abs(active + puncture + escaped - charge)
+    # This is now the maximum shell residual in density units. Earlier runs
+    # used Cartesian divergence under the same name.
     gauss = snapshots("gauss_max")
     shell_t, shell = samples("shell_charge_error_max")
     if not (len(shell_t) == steps
@@ -147,6 +149,7 @@ def diagnostics(times, steps, charge):
 
 
 def check_charge_conservation(summary):
+    """Enforce the two charge tolerances. Finite Gauss residuals are reported separately."""
     for name in ("charge_budget_max", "shell_charge_error_max"):
         if not summary[name] <= CHARGE_TOLERANCE:
             raise RuntimeError(f"{name} = {summary[name]:.6g} exceeds {CHARGE_TOLERANCE:.6g}")
