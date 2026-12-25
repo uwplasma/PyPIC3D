@@ -164,6 +164,34 @@ class SphericalSymmetryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shell weight"):
             load_particles_from_toml(config, static, dynamic)
 
+    def test_startup_plasma_averages_stop_at_last_active_shell(self):
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+        from PyPIC3D.utilities.spherical_plasma_quantities import spherical_plasma_quantities
+
+        r = jnp.array([[.12, .17, jnp.nan], [.16, .37, .37], [jnp.nan]*3]).reshape(1, 1, 1, 3, 3)
+        x = jnp.stack((r, 0.*r, 0.*r), axis=-1)
+        u = jnp.array([[[-1., 2., 2.], [1., 2., 2.], [jnp.nan]*3],
+                       [[.5, 0., 0.], [-.3, 0., 0.], [-.3, 0., 0.]],
+                       [[jnp.nan]*3]*3]).reshape(x.shape)
+        particles = TiledParticles(x, u, jnp.isfinite(r))
+        species = SpeciesConfig(jnp.array([-1., 1., 1.]), jnp.array([2., 3., 4.]),
+                                jnp.array([.25, 2., 1.]), jnp.ones((3, 3), bool))
+
+        for nr in (24, 32):
+            static, dynamic = spherical_state(nr)
+            # The first two cells have eight times their coordinate volume.
+            W = jnp.where(jnp.arange(nr) < 2, .5, 1.)
+            state = dynamic.bssn_parameters.state._replace(conformal_factor=compact_field(W))
+            metric = build_metric(state, static, dynamic)
+            n, T, vth = spherical_plasma_quantities(particles, species, metric, static, dynamic)
+            volume = 4*jnp.pi/3 * (8*.2**3 + .37**3 - .2**3)
+            assert jnp.allclose(n, jnp.array([.5, 6., 0.])/volume, rtol=1.e-12, atol=1.e-12)
+            # The first species has |u_hat|² = 9/4. The second is cold
+            # despite opposite radial drifts in its two occupied cells.
+            expected = jnp.array([9./13./3., 0., 0.])
+            assert jnp.allclose(vth, jnp.sqrt(expected), rtol=1.e-12, atol=1.e-12)
+            assert jnp.allclose(T, species.mass*expected/dynamic.kb, rtol=1.e-12, atol=1.e-12)
+
     def test_shell_charge_integral_including_origin_shapes(self):
         radius = jnp.array((0., .01, .05, .17, .61, 1.2))
         charge = jnp.array((1., -.2, .5, 2., .8, -.3))

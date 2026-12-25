@@ -184,31 +184,37 @@ def _pack_species_arrays_into_tiles(species_arrays, dynamic_parameters, tile_sha
     return x_tiles, u_tiles, active_tiles, tile_counts
 
 
-def _plasma_frequency(N_per_cell, charge, mass, weight, dynamic_parameters):
-    dx, dy, dz = dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz
-    # get spatial resolution of the simulation domain
+def print_species_parameters(metadata, dynamic_parameters, n, T, vth, kinetic_energy=None, *, spherical=False):
+    """Print the startup estimates using the number density for this geometry."""
+    charge, mass, weight = metadata["charge"], metadata["mass"], metadata["weight"]
     eps = dynamic_parameters.eps
     if getattr(dynamic_parameters, "bssn_parameters", None) is not None:
         eps = 1.0 / (4.0 * jnp.pi)
-    n = N_per_cell * weight / (dx * dy * dz)
-    # define the number density
-    sqrt_n = jnp.sqrt(n)
-    # take the square root of the number density
-    sqrt_eps = jnp.sqrt(eps)
-    sqrt_mass = jnp.sqrt(mass)
-    return sqrt_n * jnp.abs(charge) / (sqrt_eps * sqrt_mass) / (2 * jnp.pi)
+    if spherical and n == 0.:
+        T = vth = pf = steps = dl = "n/a"
+    elif spherical and charge == 0.:
+        pf = 0.
+        steps = dl = "n/a"
+    else:
+        pf = jnp.sqrt(n) * jnp.abs(charge) / (jnp.sqrt(eps) * jnp.sqrt(mass)) / (2 * jnp.pi)
+        steps = 1 / (dynamic_parameters.dt * pf)
+        dl = jnp.sqrt(eps * dynamic_parameters.kb * T / (n * charge**2))
 
-
-def _debye_length(N_per_cell, charge, temperature, weight, dynamic_parameters):
-    eps = dynamic_parameters.eps
-    if getattr(dynamic_parameters, "bssn_parameters", None) is not None:
-        eps = 1.0 / (4.0 * jnp.pi)
-    kb = dynamic_parameters.kb
-    dx, dy, dz = dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz
-    n = N_per_cell * weight / (dx * dy * dz)
-    # define the number density
-
-    return jnp.sqrt(eps * kb * temperature / (n * charge**2))
+    print(f"Number of particles: {metadata['N_particles']}")
+    print(f"Number of particles per cell: {metadata['N_per_cell']}")
+    print(f"x, y, z boundary conditions: {metadata['x_bc']}, {metadata['y_bc']}, {metadata['z_bc']}")
+    print(f"Charge: {charge}")
+    print(f"Mass: {mass}")
+    print(f"Temperature: {T}")
+    print(f"Thermal Velocity: {vth}")
+    if kinetic_energy is not None:
+        print(f"Particle Kinetic Energy: {kinetic_energy}")
+    print(f"Particle Species Plasma Frequency: {pf}")
+    print(f"Time Steps Per Plasma Period: {steps}")
+    print(f"Particle Species Debye Length: {dl}")
+    print(f"Particle Weight: {weight}")
+    print(f"Particle Species Scaled Charge: {charge * weight}")
+    print(f"Particle Species Scaled Mass: {mass * weight}")
 
 
 def load_particles_from_toml(config, static_parameters, dynamic_parameters):
@@ -224,7 +230,6 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
     dx = dynamic_parameters.dx
     dy = dynamic_parameters.dy
     dz = dynamic_parameters.dz
-    dt = dynamic_parameters.dt
     kb = dynamic_parameters.kb
     # get the simulation domain dimensions, grid sizes, spatial resolution, and thermal scalar values
     (x_min, x_max), (y_min, y_max), (z_min, z_max) = grid_domain_bounds(dynamic_parameters)
@@ -249,7 +254,8 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
         i += 3
 
         particle_name = config[toml_key]["name"]
-        print(f"\nInitializing particle species: {particle_name}")
+        if not spherical:
+            print(f"\nInitializing particle species: {particle_name}")
         charge = config[toml_key]["charge"]
         mass = config[toml_key]["mass"]
         # get the particle species name, charge, and mass from the config
@@ -389,27 +395,13 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
         species_arrays.append((x_array, u_array, active_mask))
         species_metadata.append(metadata)
 
-        kinetic_energy = 0.5 * weight * mass * jnp.sum(vx**2 + vy**2 + vz**2)
-        # calculate the total kinetic energy of the particle species
-        print(f"Number of particles: {N_particles}")
-        print(f"Number of particles per cell: {N_per_cell}")
-        print(f"x, y, z boundary conditions: {x_bc}, {y_bc}, {z_bc}")
-        print(f"Charge: {charge}")
-        print(f"Mass: {mass}")
-        print(f"Temperature: {T}")
-        print(f"Thermal Velocity: {vth}")
-        if getattr(dynamic_parameters, "bssn_parameters", None) is None:
-            print(f"Particle Kinetic Energy: {kinetic_energy}")
-        # A shell weight is integrated over solid angle, not a Cartesian cell density.
+        # Cartoon needs the folded particles and the initial metric first.
         if not spherical:
-            pf = _plasma_frequency(N_per_cell, charge, mass, weight, dynamic_parameters)
-            dl = _debye_length(N_per_cell, charge, T, weight, dynamic_parameters)
-            print(f"Particle Species Plasma Frequency: {pf}")
-            print(f"Time Steps Per Plasma Period: {(1 / (dt * pf))}")
-            print(f"Particle Species Debye Length: {dl}")
-        print(f"Particle Weight: {weight}")
-        print(f"Particle Species Scaled Charge: {charge * weight}")
-        print(f"Particle Species Scaled Mass: {mass * weight}")
+            n = N_per_cell * weight / (dx * dy * dz)
+            kinetic_energy = None
+            if getattr(dynamic_parameters, "bssn_parameters", None) is None:
+                kinetic_energy = 0.5 * weight * mass * jnp.sum(vx**2 + vy**2 + vz**2)
+            print_species_parameters(metadata, dynamic_parameters, n, T, vth, kinetic_energy)
 
     tile_nx, tile_ny, tile_nz = [_as_int(width) for width in static_parameters.tile_shape]
     # determine the number of tiles in each dimension based on the tile shape and simulation domain dimensions

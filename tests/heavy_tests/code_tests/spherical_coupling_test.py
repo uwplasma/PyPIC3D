@@ -332,6 +332,8 @@ class SphericalCouplingTests(unittest.TestCase):
                         assert jnp.isnan(result[3])
 
     def test_initial_outputs_fold_shells_without_capture(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
         from unittest.mock import patch
         from PyPIC3D.initialization import initialize_simulation
         from PyPIC3D.relativity.spherical_symmetry import compact_field
@@ -351,8 +353,22 @@ class SphericalCouplingTests(unittest.TestCase):
                                   initial_y=f"{directory}/y.npy"),
                 "plotting": dict(dump_particles=True, particle_dump_stride=2)}
             with patch("PyPIC3D.initialization.plot_initial_tiled_histograms") as histograms, \
-                    patch("PyPIC3D.initialization.write_openpmd_initial_particles") as output:
-                _, particles, *_ = initialize_simulation(config, bssn_state=state)
+                    patch("PyPIC3D.initialization.write_openpmd_initial_particles") as output, \
+                    redirect_stdout(StringIO()) as log:
+                _, particles, _, _, _, _, plasma, _ = initialize_simulation(config, bssn_state=state)
+
+            assert plasma == {}
+            labels = ["Temperature", "Thermal Velocity", "Particle Species Plasma Frequency",
+                      "Time Steps Per Plasma Period", "Particle Species Debye Length"]
+            lines = [line.split(": ") for line in log.getvalue().splitlines() if line.partition(":")[0] in labels]
+            assert [name for name, value in lines] == labels
+            # One shell per cell. Only the second has a transverse velocity.
+            T = .16**2 / (6 * (1. + .2**2))
+            n = 2*.25 / (4*jnp.pi/3 * .5**3)
+            omega = jnp.sqrt(4*jnp.pi * n * .5**2)
+            expected = jnp.array([T, jnp.sqrt(T), omega/(2*jnp.pi), 2*jnp.pi/(.01*omega), jnp.sqrt(T)/omega])
+            assert jnp.allclose(jnp.array([float(value) for name, value in lines]), expected,
+                                rtol=1.e-12, atol=1.e-12)
 
             expected_x = jnp.array([[.35, 0., 0.], [.5, 0., 0.]])
             expected_u = jnp.array([[-.2, 0., 0.], [.12, -.16, 0.]])

@@ -9,7 +9,7 @@ import jax.numpy as jnp
 
 from PyPIC3D.relativity.field_state import densitize_vector
 from PyPIC3D.collisions import load_collisions_from_toml
-from PyPIC3D.particles.particle_initialization import load_particles_from_toml
+from PyPIC3D.particles.particle_initialization import load_particles_from_toml, print_species_parameters
 from PyPIC3D.pusher.particle_push import seed_leapfrog_velocity
 from PyPIC3D.particles.particle_tile_communication import shard_tiled_particles
 from PyPIC3D.diagnostics.diagnostic_quantities import compute_energy_components
@@ -747,7 +747,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
 
     print_stats(static_parameters, dynamic_parameters)
 
-    if particle_metadata:
+    if particle_metadata and not spherical:
         plasma_parameters = build_plasma_parameters_dict(static_parameters, dynamic_parameters, particle_metadata[0])
     else:
         plasma_parameters = {}
@@ -917,6 +917,13 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
                 from PyPIC3D.relativity.spherical_symmetry import fold_particles
                 common_initial_particles = fold_particles(common_initial_particles)
             common_initial_particles = common_initial_particles._replace(active=particles.active)
+            if spherical and particle_metadata:
+                from PyPIC3D.utilities.spherical_plasma_quantities import spherical_plasma_quantities
+                n, T, vth = spherical_plasma_quantities(
+                    common_initial_particles, species_config, fields[6], static_parameters, dynamic_parameters)
+                for i, metadata in enumerate(particle_metadata):
+                    print(f"\nInitializing particle species: {metadata['name']}")
+                    print_species_parameters(metadata, dynamic_parameters, n[i], T[i], vth[i], spherical=True)
             if not distributed:
                 plot_initial_tiled_histograms(
                     common_initial_particles, particle_species_names, dynamic_parameters,
