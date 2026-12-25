@@ -90,7 +90,7 @@ def apply_collisions(particles, species_config, static_parameters, dynamic_param
         raise ValueError("Collisions need TiledParticles.key (a jax.random.PRNGKey).")
     key, sub = jax.random.split(particles.key)
     tiles = particles.x.shape[:3]
-    keys = jax.random.split(sub, int(np.prod(tiles))).reshape(tiles + (-1,))
+    keys = jax.random.split(sub, tiles)
 
     def tile(k, x, u, active):
         overflow = jnp.asarray(False)
