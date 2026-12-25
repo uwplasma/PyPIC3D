@@ -252,7 +252,8 @@ class SphericalCouplingTests(unittest.TestCase):
                 "solver": "dynamic_metric_spherical_sym", "output_dir": directory,
                 "particle_x_bc": "absorbing", "lapse_deleting": True, "max_punctures": 8,
                 "Nx": 24, "x_wind": 2.4, "Nt": 1, "dt": .01}}
-            loop, particles, fields, static, dynamic, *_ = initialize_simulation(config)
+            loop, particles, fields, static, dynamic, _, plasma, _ = initialize_simulation(config)
+            assert plasma == {}
             assert loop is time_loop_dynamical_relativity
             assert static.solver == "dynamic_metric_spherical_sym"
             assert static.current_deposition == "esirkepov"
@@ -332,11 +333,13 @@ class SphericalCouplingTests(unittest.TestCase):
                         assert jnp.isnan(result[3])
 
     def test_initial_outputs_fold_shells_without_capture(self):
+        import toml
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
         from PyPIC3D.initialization import initialize_simulation
         from PyPIC3D.relativity.spherical_symmetry import compact_field
+        from PyPIC3D.utilities.toml_helpers import dump_parameters_to_toml
 
         _, dynamic = spherical_state()
         r = (jnp.arange(24)+.5)*dynamic.dx
@@ -355,9 +358,8 @@ class SphericalCouplingTests(unittest.TestCase):
             with patch("PyPIC3D.initialization.plot_initial_tiled_histograms") as histograms, \
                     patch("PyPIC3D.initialization.write_openpmd_initial_particles") as output, \
                     redirect_stdout(StringIO()) as log:
-                _, particles, _, _, _, _, plasma, _ = initialize_simulation(config, bssn_state=state)
+                _, particles, _, static, dynamic, plotting, plasma, _ = initialize_simulation(config, bssn_state=state)
 
-            assert plasma == {}
             labels = ["Temperature", "Thermal Velocity", "Particle Species Plasma Frequency",
                       "Time Steps Per Plasma Period", "Particle Species Debye Length"]
             lines = [line.split(": ") for line in log.getvalue().splitlines() if line.partition(":")[0] in labels]
@@ -369,6 +371,18 @@ class SphericalCouplingTests(unittest.TestCase):
             expected = jnp.array([T, jnp.sqrt(T), omega/(2*jnp.pi), 2*jnp.pi/(.01*omega), jnp.sqrt(T)/omega])
             assert jnp.allclose(jnp.array([float(value) for name, value in lines]), expected,
                                 rtol=1.e-12, atol=1.e-12)
+
+            # The dictionary uses angular frequency and 3D RMS thermal speed.
+            debye = jnp.sqrt(T)/omega
+            expected = {"Theoretical Plasma Frequency": omega, "Debye Length": debye,
+                        "Thermal Velocity": jnp.sqrt(3*T), "Number of Particles": 2,
+                        "Temperature": T, "Radial Cells per Debye Length": debye/.1}
+            dump_parameters_to_toml({}, static, dynamic, plasma, plotting, particles)
+            saved = toml.load(f"{directory}/data/output.toml")["plasma_parameters"]
+            for values in (plasma, saved):
+                assert values.keys() == expected.keys()
+                for key, value in expected.items():
+                    assert jnp.isclose(values[key], value, rtol=1.e-12, atol=1.e-12)
 
             expected_x = jnp.array([[.35, 0., 0.], [.5, 0., 0.]])
             expected_u = jnp.array([[-.2, 0., 0.], [.12, -.16, 0.]])
@@ -407,8 +421,12 @@ class SphericalCouplingTests(unittest.TestCase):
             with patch("PyPIC3D.initialization.load_particles_from_toml", load), \
                     patch("PyPIC3D.initialization.plot_initial_tiled_histograms") as histograms, \
                     patch("PyPIC3D.initialization.write_openpmd_initial_particles") as output:
-                _, particles, _, _, dynamic, *_ = initialize_simulation(config, bssn_state=state)
+                _, particles, _, _, dynamic, _, plasma, _ = initialize_simulation(config, bssn_state=state)
             assert jnp.sum(particles.active) == 2
+            assert plasma["Number of Particles"] == 2
+            assert plasma["Debye Length"] == 0.
+            omega = jnp.sqrt(3 * (2*.25) * .5**2 / .65**3)
+            assert jnp.isclose(plasma["Theoretical Plasma Frequency"], omega, rtol=1.e-12, atol=1.e-12)
             assert dynamic.bssn_parameters.punctures.charge[0] == .125
             assert dynamic.bssn_parameters.escaped_charge == .125
             assert output.call_args.kwargs["particle_dump_stride"] == 2

@@ -918,9 +918,13 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
                 common_initial_particles = fold_particles(common_initial_particles)
             common_initial_particles = common_initial_particles._replace(active=particles.active)
             if spherical and particle_metadata:
-                from PyPIC3D.utilities.spherical_plasma_quantities import spherical_plasma_quantities
+                from PyPIC3D.utilities.spherical_plasma_quantities import (
+                    spherical_plasma_quantities, build_spherical_plasma_parameters_dict,
+                )
                 n, T, vth = spherical_plasma_quantities(
                     common_initial_particles, species_config, fields[6], static_parameters, dynamic_parameters)
+                plasma_parameters = build_spherical_plasma_parameters_dict(
+                    common_initial_particles, species_config, dynamic_parameters, n, T, vth)
                 for i, metadata in enumerate(particle_metadata):
                     print(f"\nInitializing particle species: {metadata['name']}")
                     print_species_parameters(metadata, dynamic_parameters, n[i], T[i], vth[i], spherical=True)

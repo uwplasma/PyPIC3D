@@ -1,4 +1,4 @@
-"""Per-species estimates for the spherical Cartoon startup printout."""
+"""Initial per-species and combined plasma estimates for spherical Cartoon."""
 
 import jax.numpy as jnp
 
@@ -39,3 +39,37 @@ def spherical_plasma_quantities(particles, species, metric, static, dynamic):
     vth = jnp.sqrt(jnp.sum(jnp.where(active, spread, 0.), axis=1) / (3 * jnp.maximum(count, 1)))
     T = vth_to_T(vth, species.mass, dynamic.kb)
     return n, T, vth
+
+
+def build_spherical_plasma_parameters_dict(particles, species, dynamic, n, T, vth):
+    """Combine the per-species startup moments in Gaussian units."""
+    total_density = jnp.sum(n)
+    if total_density == 0.:
+        return {}
+
+    # All species share one volume, so density fractions weight the thermal
+    # moments by represented particle number, including frozen backgrounds.
+    fraction = n / total_density
+    temperature = jnp.sum(fraction * T)
+    thermal_velocity = jnp.sqrt(3 * jnp.sum(fraction * vth**2))
+
+    # Only mobile charges respond. The dictionary uses angular frequency.
+    responding = (n > 0.) & (species.charge != 0.) & species.update_x[:, 0]
+    coupling = jnp.where(responding, 4*jnp.pi * n * species.charge**2, 0.)
+    omega = jnp.sqrt(jnp.sum(coupling / species.mass))
+    if not jnp.any(responding):
+        debye = jnp.inf
+    elif jnp.any(responding & (T == 0.)):
+        debye = 0.
+    else:
+        kT = jnp.where(responding, dynamic.kb * T, 1.)
+        debye = 1 / jnp.sqrt(jnp.sum(coupling / kT))
+
+    return {
+        "Theoretical Plasma Frequency": omega,
+        "Debye Length": debye,
+        "Thermal Velocity": thermal_velocity,
+        "Number of Particles": jnp.count_nonzero(particles.active),
+        "Temperature": temperature,
+        "Radial Cells per Debye Length": debye / dynamic.dx,
+    }

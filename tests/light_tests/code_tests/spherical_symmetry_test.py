@@ -14,6 +14,9 @@ from PyPIC3D.relativity.spherical_symmetry import (
 )
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.interpolate_metric import interpolate_metric
+from PyPIC3D.utilities.spherical_plasma_quantities import (
+    build_spherical_plasma_parameters_dict, spherical_plasma_quantities,
+)
 
 
 class SphericalSymmetryTests(unittest.TestCase):
@@ -166,7 +169,6 @@ class SphericalSymmetryTests(unittest.TestCase):
 
     def test_startup_plasma_averages_stop_at_last_active_shell(self):
         from PyPIC3D.relativity.spherical_symmetry import compact_field
-        from PyPIC3D.utilities.spherical_plasma_quantities import spherical_plasma_quantities
 
         r = jnp.array([[.12, .17, jnp.nan], [.16, .37, .37], [jnp.nan]*3]).reshape(1, 1, 1, 3, 3)
         x = jnp.stack((r, 0.*r, 0.*r), axis=-1)
@@ -191,6 +193,55 @@ class SphericalSymmetryTests(unittest.TestCase):
             expected = jnp.array([9./13./3., 0., 0.])
             assert jnp.allclose(vth, jnp.sqrt(expected), rtol=1.e-12, atol=1.e-12)
             assert jnp.allclose(T, species.mass*expected/dynamic.kb, rtol=1.e-12, atol=1.e-12)
+
+    def test_combined_plasma_response_and_thermal_averages(self):
+        _, dynamic = spherical_state()
+        dynamic = dynamic._replace(kb=jnp.array(2.))
+        # Opposite mobile charges, a neutral gas, a frozen charge and an empty species.
+        active = jnp.array([True, True, True, True, False]).reshape(1, 1, 1, 5, 1)
+        x = jnp.zeros(active.shape + (3,))
+        particles = TiledParticles(x, x, active)
+        species = SpeciesConfig(jnp.array([1., -2., 0., 3., 1.]), jnp.array([1., 4., 2., 1., 1.]),
+                                jnp.array([2., 1., 3., 4., 1.]), jnp.ones((5, 3), bool).at[3].set(False))
+        n = jnp.array([2., 1., 3., 4., 0.])
+        T = jnp.array([.01, .08, .03, 0., 0.])
+        vth = jnp.sqrt(dynamic.kb*T/species.mass)
+        values = build_spherical_plasma_parameters_dict(particles, species, dynamic, n, T, vth)
+        omega = jnp.sqrt(4*jnp.pi * (2. + 4./4.))
+        debye = 1 / jnp.sqrt(4*jnp.pi * (2./.02 + 4./.16))
+        assert values["Number of Particles"] == 4
+        assert jnp.isclose(values["Theoretical Plasma Frequency"], omega, rtol=1.e-12, atol=1.e-12)
+        assert jnp.isclose(values["Debye Length"], debye, rtol=1.e-12, atol=1.e-12)
+        assert jnp.isclose(values["Temperature"], .019, rtol=1.e-12, atol=1.e-12)
+        assert jnp.isclose(values["Thermal Velocity"], jnp.sqrt(.051), rtol=1.e-12, atol=1.e-12)
+
+        frozen = species._replace(update_x=jnp.zeros_like(species.update_x))
+        background = build_spherical_plasma_parameters_dict(particles, frozen, dynamic, n, T, vth)
+        assert background["Theoretical Plasma Frequency"] == 0.
+        assert background["Debye Length"] == background["Radial Cells per Debye Length"] == jnp.inf
+        assert background["Temperature"] == values["Temperature"]
+        assert background["Thermal Velocity"] == values["Thermal Velocity"]
+
+    def test_cold_dust_response_is_independent_of_species_partition(self):
+        static, dynamic = spherical_state()
+        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        for bands in (1, 4):
+            r = jnp.array([.1, .2, .4, .8]).reshape(1, 1, 1, bands, -1)
+            x = jnp.stack((r, 0.*r, 0.*r), axis=-1)
+            particles = TiledParticles(x, jnp.zeros_like(x), jnp.ones_like(r, bool))
+            weights = jnp.array([.25]) if bands == 1 else jnp.array([.01, .09, .2, .7])
+            species = SpeciesConfig(jnp.ones(bands), 2*jnp.ones(bands), weights, jnp.ones((bands, 3), bool))
+            moments = spherical_plasma_quantities(particles, species, metric, static, dynamic)
+            values = build_spherical_plasma_parameters_dict(particles, species, dynamic, *moments)
+            assert values["Number of Particles"] == 4
+            assert jnp.isclose(values["Theoretical Plasma Frequency"], jnp.sqrt(3/(2*.8**3)),
+                               rtol=1.e-12, atol=1.e-12)
+            assert values["Debye Length"] == values["Radial Cells per Debye Length"] == 0.
+            assert values["Temperature"] == values["Thermal Velocity"] == 0.
+
+        for p in (particles._replace(active=jnp.zeros_like(r, bool)), particles._replace(x=jnp.zeros_like(x))):
+            moments = spherical_plasma_quantities(p, species, metric, static, dynamic)
+            assert build_spherical_plasma_parameters_dict(p, species, dynamic, *moments) == {}
 
     def test_shell_charge_integral_including_origin_shapes(self):
         radius = jnp.array((0., .01, .05, .17, .61, 1.2))
