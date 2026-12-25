@@ -300,6 +300,18 @@ def _apply_supergaussian_field_boundaries(static_config, supergaussian_config):
             static_config["boundary_conditions"][axis] = BC_CONDUCTING
 
 
+def cartoon_outer_radius(grid):
+    """Read the outer face radius from the supplied grid parameters, before defaults."""
+    if "x_min" in grid:
+        raise ValueError("Spherical Cartoon fixes the first center at dr/2. Omit x_min.")
+    if ("x_wind" in grid) == ("x_max" in grid):
+        raise ValueError("Spherical Cartoon requires exactly one of x_wind or x_max.")
+    radius = grid["x_wind"] if "x_wind" in grid else grid["x_max"]
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError("Spherical Cartoon requires a finite positive outer radius.")
+    return radius
+
+
 def _resolve_axis_bounds(dynamic_config, axis):
     """
     Resolve one coordinate domain before grid construction.
@@ -515,25 +527,25 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
             if key not in config.get("simulation_parameters", {}) and key not in config.get("static_parameters", {}):
                 static_config[key] = value
     if spherical:
-        supplied = {**config.get("simulation_parameters", {}), **config.get("dynamic_parameters", {}),
-                    **config.get("static_parameters", {})}
+        supplied = {**config.get("simulation_parameters", {}), **config.get("dynamic_parameters", {})}
+        radius = cartoon_outer_radius(supplied)
+        dr = radius / dynamic_config["Nx"]
+        # Parity fixes the inner face at r=0 and the first C node at dr/2.
+        dynamic_config.update(x_wind=radius, x_min=.5*dr, x_max=radius)
+        supplied.update(config.get("static_parameters", {}))
         for name, value in (("Ny", 1), ("Nz", 1)):
             if name in supplied and supplied[name] != value:
                 raise ValueError("Spherical Cartoon requires Ny=Nz=1")
             dynamic_config[name] = value
-        spacing = dynamic_config["x_wind"] / dynamic_config["Nx"]
         for name, value in (("guard_cells", 4), ("x_bc", "constant"),
                             ("y_bc", "periodic"), ("z_bc", "periodic"),
                             ("particle_x_bc", "absorbing")):
             if name not in supplied:
                 static_config[name] = value
-        # These are the coordinates of the first C sample, not spherical
-        # chart coordinates: all kernels continue to use Cartesian components.
-        for axis, lower, width in (("x", .5*spacing, dynamic_config["x_wind"]),
-                                    ("y", 0., spacing), ("z", 0., spacing)):
+        for axis in ("y", "z"):
             if axis + "_min" not in supplied:
-                dynamic_config[axis + "_min"] = lower
-                dynamic_config[axis + "_max"] = lower + width
+                dynamic_config[axis + "_min"] = 0.
+                dynamic_config[axis + "_max"] = dr
     print(f"Using boundary conditions: x: {static_config['x_bc']}, y: {static_config['y_bc']}, z: {static_config['z_bc']}\n")
     if dark_matter:
         if any(static_config[axis + "_bc"] not in ("periodic", "conducting") for axis in "xyz"):
@@ -544,7 +556,8 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         raise ValueError("dark_field initial data requires solver='dark_matter_yee'")
     static_config["electrostatic"] = electrostatic
 
-    _resolve_axis_bounds(dynamic_config, "x")
+    if not spherical:
+        _resolve_axis_bounds(dynamic_config, "x")
     _resolve_axis_bounds(dynamic_config, "y")
     _resolve_axis_bounds(dynamic_config, "z")
 
@@ -714,8 +727,8 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     )
     particles = particles._replace(key=jax.random.PRNGKey(int(config.get("simulation_parameters", {}).get("seed", 0))))
     particles = shard_tiled_particles(particles, static_parameters)
-    # Keep the original cloud until the dynamical solver corrects D for capture.
-    common_initial_particles = particles if dynamic_metric and static_parameters.lapse_deleting else None
+    # Folding and capture change the saved ensemble. Keep the momenta from before the leapfrog seed.
+    common_initial_particles = particles if spherical or (dynamic_metric and static_parameters.lapse_deleting) else None
     if static_metric and static_parameters.lapse_deleting:
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
     plotting_parameters = {

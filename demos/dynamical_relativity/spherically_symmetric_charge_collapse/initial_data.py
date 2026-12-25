@@ -24,6 +24,7 @@ from JAX_BSSN.cartoon.spherical_symmetry.reconstruction import reconstruct_carto
 from JAX_BSSN.evolution.time_evolve import enforce_algebraic_constraints
 from PyPIC3D.boundary_conditions.grid_and_stencil import BC_ABSORBING
 from PyPIC3D.diagnostics.static_metric import spherical_gauss_residual
+from PyPIC3D.initialization import cartoon_outer_radius
 from PyPIC3D.relativity.bssn_parameters import build_bssn_parameters
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric
@@ -294,8 +295,8 @@ def save_initial_data(config, static, dynamic, state, radius, mass, weights, D, 
 def main():
     jax.config.update("jax_enable_x64", True)
     config = toml.load(DIRECTORY / "charged_star.toml")
-    grid = config["simulation_parameters"]
-    if grid["x_wind"] != 100. or grid["shape_factor"] != 2:
+    grid = {**config["simulation_parameters"], **config.get("dynamic_parameters", {})}
+    if cartoon_outer_radius(grid) != 100. or grid["shape_factor"] != 2:
         raise ValueError("The initial solve uses a 100 M grid with quadratic shells")
     save_initial_data(config, *build_initial_data(grid["Nx"]))
 

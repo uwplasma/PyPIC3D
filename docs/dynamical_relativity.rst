@@ -257,6 +257,29 @@ fields are physical contravariant D/B at native Yee sites, and initial particle
 momentum is covariant :math:`u_i` at the position time. Initialization performs
 densitization and the leapfrog offset once.
 
+Spherical Cartoon grid
+~~~~~~~~~~~~~~~~~~~~~~
+
+For ``dynamic_metric_spherical_sym``, specify exactly one of ``x_wind`` or
+``x_max`` as the outer face radius :math:`R_{\max}`. Omit ``x_min``.
+Parity across the origin fixes the inner face at :math:`r=0` and the first
+cell center at :math:`\Delta r/2`, where :math:`\Delta r = R_{\max}/N_x`.
+
+.. code-block:: toml
+
+   [simulation_parameters]
+   solver = "dynamic_metric_spherical_sym"
+   Nx = 24
+   x_max = 2.4
+
+Replacing ``x_max = 2.4`` with ``x_wind = 2.4`` gives the same grid.
+The radial centers run from 0.05 to 2.35, and the transverse support
+uses the same spacing of 0.1.
+
+Initial histograms and openPMD particle dumps show the surviving shells
+on the positive x axis. Both use the rotated momenta at :math:`t=0`,
+before the leapfrog offset, whether or not ``lapse_deleting`` is enabled.
+
 Diagnostics
 -----------
 

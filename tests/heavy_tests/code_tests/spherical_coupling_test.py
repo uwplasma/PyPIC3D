@@ -264,6 +264,24 @@ class SphericalCouplingTests(unittest.TestCase):
             assert dynamic.bssn_parameters.state.lapse.shape == (28, 1, 1)
             assert bool(jnp.isclose(dynamic.grids.center[0][1], .05, atol=1.e-14))
 
+    def test_cartoon_radius_sets_centers_faces_and_parity_ghosts(self):
+        from PyPIC3D.initialization import initialize_simulation
+
+        with tempfile.TemporaryDirectory() as directory:
+            params = dict(solver="dynamic_metric_spherical_sym", output_dir=directory, Nx=24, Nt=1, dt=.01)
+            for key in ("x_wind", "x_max"):
+                config = {"simulation_parameters": params, "dynamic_parameters": {key: 2.4}}
+                _, _, _, static, dynamic, *_ = initialize_simulation(config)
+                g = static.guard_cells
+                center = dynamic.grids.tiled_center_grid[0][0, 0, 0]
+                face = dynamic.grids.tiled_vertex_grid[0][0, 0, 0]
+                spacing = jnp.array([dynamic.dx, dynamic.dy, dynamic.dz])
+                assert jnp.allclose(spacing, .1, rtol=1.e-12, atol=1.e-12)
+                assert jnp.allclose(center[g:-g], (jnp.arange(24)+.5)*.1, rtol=1.e-12, atol=1.e-12)
+                assert jnp.allclose(center[:g], -center[g:2*g][::-1], rtol=1.e-12, atol=1.e-12)
+                # The first D_x face is at dr, with the origin one index to its left.
+                assert jnp.allclose(face[g-1:-g], jnp.arange(25)*.1, rtol=1.e-12, atol=1.e-12)
+
     def test_spherical_current_selection(self):
         from PyPIC3D.initialization import initialize_simulation
 
@@ -312,6 +330,39 @@ class SphericalCouplingTests(unittest.TestCase):
                     assert result[2] == .5
                     if report:
                         assert jnp.isnan(result[3])
+
+    def test_initial_outputs_fold_shells_without_capture(self):
+        from unittest.mock import patch
+        from PyPIC3D.initialization import initialize_simulation
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+
+        _, dynamic = spherical_state()
+        r = (jnp.arange(24)+.5)*dynamic.dx
+        # A lapse gradient changes the momentum in the backward leapfrog seed.
+        state = dynamic.bssn_parameters.state._replace(lapse=compact_field(.7 + .02*r**2))
+        with tempfile.TemporaryDirectory() as directory:
+            jnp.save(f"{directory}/x.npy", jnp.array([-.35, .3]))
+            jnp.save(f"{directory}/y.npy", jnp.array([0., .4]))
+            config = {"simulation_parameters": dict(
+                solver="dynamic_metric_spherical_sym", output_dir=directory,
+                Nx=24, x_wind=2.4, Nt=1, dt=.01, lapse_deleting=False),
+                "particle1": dict(name="dust", N_particles=2, charge=.5, mass=1., weight=.25,
+                                  temperature=0., initial_vx=.2, initial_x=f"{directory}/x.npy",
+                                  initial_y=f"{directory}/y.npy"),
+                "plotting": dict(dump_particles=True, particle_dump_stride=2)}
+            with patch("PyPIC3D.initialization.plot_initial_tiled_histograms") as histograms, \
+                    patch("PyPIC3D.initialization.write_openpmd_initial_particles") as output:
+                _, particles, *_ = initialize_simulation(config, bssn_state=state)
+
+            expected_x = jnp.array([[.35, 0., 0.], [.5, 0., 0.]])
+            expected_u = jnp.array([[-.2, 0., 0.], [.12, -.16, 0.]])
+            assert output.call_args.kwargs["particle_dump_stride"] == 2
+            for callback in (histograms, output):
+                callback.assert_called_once()
+                saved = callback.call_args.args[0]
+                assert jnp.array_equal(saved.active, particles.active)
+                assert jnp.allclose(saved.x[saved.active], expected_x, rtol=1.e-12, atol=1.e-12)
+                assert jnp.allclose(saved.u[saved.active], expected_u, rtol=1.e-12, atol=1.e-12)
 
     def test_initial_outputs_use_common_time_survivors_and_dump_stride(self):
         from unittest.mock import patch
