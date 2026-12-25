@@ -1,4 +1,4 @@
-from PyPIC3D.collisions import apply_collisions
+from PyPIC3D.collisions.collisions import apply_collisions
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
 from PyPIC3D.deposition.J_from_rhov import J_from_rhov
 from PyPIC3D.particles.particle_tile_communication import (

@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 
 from PyPIC3D.relativity.field_state import densitize_vector
-from PyPIC3D.collisions import load_collisions_from_toml
+from PyPIC3D.collisions.collisions import load_collisions_from_toml
 from PyPIC3D.particles.particle_initialization import load_particles_from_toml
 from PyPIC3D.pusher.particle_push import seed_leapfrog_velocity
 from PyPIC3D.particles.particle_tile_communication import shard_tiled_particles
