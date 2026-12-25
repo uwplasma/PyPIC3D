@@ -88,11 +88,20 @@ def _mcc(key, x, u, active, spec, species_config, dyn):
     gn = jnp.linalg.norm(g, axis=-1)
     mu = m * M / (m + M)
     energy = 0.5 * mu * gn**2 / E_CHARGE
-    nu = jnp.stack([n_gas * jnp.interp(energy, jnp.asarray(e), jnp.asarray(sig)) * gn for _, _, e, sig, _, _ in processes])
-    nu_cum = jnp.cumsum(nu, axis=0)
+
+    # Forbidden channels must contribute to neither the total rate nor process selection.
+    nu = []
+    for ptype, cost, e, sig, _, _ in processes:
+        sigma = jnp.interp(energy, jnp.asarray(e), jnp.asarray(sig))
+        if ptype in ("excitation", "ionization"):
+            sigma = jnp.where(energy >= cost, sigma, 0.0)
+        nu.append(n_gas * sigma * gn)
+
+    nu_cum = jnp.cumsum(jnp.stack(nu), axis=0)
     hit = active[s] & (jax.random.uniform(keys[1], (S,)) < -jnp.expm1(-nu_cum[-1] * dyn.dt))
-    which = jnp.sum(jax.random.uniform(keys[2], (S,)) * nu_cum[-1] > nu_cum, axis=0)
-    # choose one process per colliding particle with probability nu_k / nu_total
+    # Skip zero-width intervals even when the draw is exactly zero.
+    draw = jax.random.uniform(keys[2], (S,)) * nu_cum[-1]
+    which = jnp.sum(draw >= nu_cum, axis=0)
     vcm = (m * u[s] + M * vn) / (m + M)
     new_u, overflow, births = u[s], jnp.asarray(False), []
     for k, (ptype, cost, _, _, se, si) in enumerate(processes):
