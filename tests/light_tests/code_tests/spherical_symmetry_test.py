@@ -9,8 +9,8 @@ from tests.kernel_fixtures import empty_tiled_vector
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
 from PyPIC3D.relativity.spherical_symmetry import (
-    fold_particles, deposit_profile, build_metric, refresh_vector,
-    particle_sources, direct_current,
+    fold_particles, deposit_profile, build_metric, refresh_vector, sample_particles,
+    particle_sources, direct_current, shell_history_current,
 )
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.interpolate_metric import interpolate_metric
@@ -40,6 +40,77 @@ class SphericalSymmetryTests(unittest.TestCase):
         assert bool(jnp.allclose(eager.x[:, 0]**2*jnp.sum(eager.u[:, 1:]**2, axis=-1),
                                 angular, rtol=1.e-13, atol=1.e-14))
         assert bool(jnp.allclose(eager.u[-1], u[-1], atol=1.e-14))
+
+    def test_radial_metric_gather_matches_cartesian_on_folded_ray(self):
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+
+        static, dynamic = spherical_state(nr=24, dx=.025)
+        r = (jnp.arange(24) + .5)*dynamic.dx
+        radial = jnp.exp(.4*r**2)
+        diagonal = jnp.stack((radial, radial**(-.5), radial**(-.5)))
+        state = dynamic.bssn_parameters.state._replace(
+            lapse=compact_field(.7 + .2*r**2),
+            shift=compact_field(jnp.stack((.13*r, 0.*r, 0.*r))),
+            conformal_factor=compact_field(.8 + .01*r**2),
+            conformal_metric=compact_field(diagonal[:, None]*jnp.eye(3)[..., None]))
+        metric = build_metric(state, static, dynamic)
+
+        x = jnp.zeros((301, 3)).at[:, 0].set(jnp.linspace(0., 24*dynamic.dx, 301))
+        particles = TiledParticles(x, jnp.zeros_like(x), jnp.ones(301, bool))
+        _, _, sampled = sample_particles(particles, metric, static, dynamic)
+        center = jax.tree.map(lambda v: v[0, 0, 0], metric.center)
+        grid = tuple(axis[0, 0, 0] for axis in dynamic.grids.tiled_center_grid)
+        reference = interpolate_metric(center, x, grid, static.metric, (True, True, True),
+                                       (static.guard_cells,)*3, derivatives=False)
+        for actual, expected in zip(jax.tree.leaves(sampled), jax.tree.leaves(reference)):
+            assert jnp.allclose(actual, expected, rtol=1.e-12, atol=1.e-12)
+
+    def test_batched_shell_deposits_match_single_batch(self):
+        from PyPIC3D.relativity import spherical_symmetry as spherical
+
+        static, dynamic = spherical_state()
+        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        zero = empty_tiled_vector(static, dynamic)
+        # Seven live shells cross species boundaries and leave a partial last batch.
+        r = jnp.array([[.01, .43, jnp.nan, .78], [jnp.nan, 1.25, 1.26, jnp.nan],
+                       [.45, jnp.nan, 2.39, jnp.nan]]).reshape(1, 1, 1, 3, 4)
+        x = jnp.stack((r, 0.*r, 0.*r), axis=-1)
+        u = jnp.stack((.2 - .1*r, .3*r, -.2*r), axis=-1)
+        particles = TiledParticles(x, u, jnp.isfinite(r))
+        species = SpeciesConfig(jnp.array([1., 2., -1.]), jnp.array([2., 1., 3.]),
+                                jnp.array([.25, .3, .4]), jnp.ones((3, 3), bool).at[1].set(False))
+
+        def deposits(p, params):
+            return (particle_sources(p, species, metric, params, dynamic),
+                    direct_current(p, species, zero, metric, params, dynamic),
+                    shell_history_current(p, species, zero, metric, params, dynamic))
+
+        # Numerical agreement alone would also pass with an unbatched 3D gather.
+        def check_gather(geometry, position, grid, name, axes, indices, *, derivatives):
+            assert position.shape[0] == small.particle_batch_size
+            assert axes == (True, False, False)
+            return interpolate_metric(geometry, position, grid, name, axes, indices, derivatives=derivatives)
+
+        compiled = jax.jit(deposits, static_argnums=1)
+        for order in (1, 2):
+            full = static._replace(shape_factor=order, particle_batch_size=r.size)
+            small = full._replace(particle_batch_size=3)
+            reference = compiled(particles, full)
+            with patch.object(spherical, "interpolate_metric", check_gather):
+                actual = compiled(particles, small)
+            for value, expected in zip(jax.tree.leaves(actual), jax.tree.leaves(reference)):
+                assert jnp.allclose(value, expected, rtol=1.e-12, atol=1.e-12)
+
+            # Frozen shells still source gravity but carry no current.
+            frozen = particles._replace(active=particles.active & ~species.update_x[:, 0, None])
+            (rho, _, _), direct, history = compiled(frozen, small)
+            assert jnp.max(rho) > 0.
+            assert all(jnp.all(v == 0.) for v in (*direct, *history))
+
+        inactive = particles._replace(active=jnp.zeros_like(particles.active))
+        empty = jax.tree.map(lambda v: v[:, :, :, :, :0], particles)
+        for p in (inactive, empty):
+            assert all(jnp.all(v == 0.) for v in jax.tree.leaves(compiled(p, small)))
 
     def test_grouped_shell_moments_match_independent_deposits(self):
         static, dynamic = spherical_state()
