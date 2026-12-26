@@ -4,16 +4,12 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
-from PyPIC3D.boundary_conditions.grid_and_stencil import (
-    collapse_tiled_axis_stencil,
-    prepare_particle_axis_stencil,
-)
 from PyPIC3D.boundary_conditions.ghost_cells import (
     BC_TYPE_PARTICLE,
     fold_tiled_ghost_cells,
     update_tiled_ghost_cells,
 )
-from PyPIC3D.deposition.shapes import get_first_order_weights, get_second_order_weights
+from PyPIC3D.deposition.shapes import center_stencil
 from PyPIC3D.particles.particle_batching import (
     TILE_AXES,
     loop_particle_batches,
@@ -31,46 +27,29 @@ def compute_rho(
         static_parameters,
         dynamic_parameters,
 ):
-
-    
-    if static_parameters.solver == "dynamic_metric_spherical_sym":
-        from PyPIC3D.relativity.spherical_symmetry import charge_density
-        return charge_density(particles, species_config, rho, static_parameters, dynamic_parameters)
-    dx = dynamic_parameters.dx
-    dy = dynamic_parameters.dy
-    dz = dynamic_parameters.dz
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    dx, dy, dz = dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz
     shape_factor = static_parameters.shape_factor
     # unpack grid and tile parameters
-
-    tile_nx, tile_ny, tile_nz = [ int(width) for width in static_parameters.tile_shape ]
-    # get the tile shape
     g = static_parameters.guard_cells
-
-    local_Nx = tile_nx + 2 * g
-    local_Ny = tile_ny + 2 * g
-    local_Nz = tile_nz + 2 * g
-    # piece together the total local tile shape
-
     tiled_grid = dynamic_parameters.grids.tiled_center_grid
     # get the grid for the tiles
-
-    local_bc = 2
-
-    species_weighted_charge = species_config.charge * species_config.weight / (dx * dy * dz)
-    # compute the weighted charge for each species divided by the cell volume
-
-    rho_template = jnp.zeros_like(rho[0, 0, 0])
-
     ntx, nty, ntz = rho.shape[:3]
-    # get the number of tiles in each dimension
+    active_axes = tuple(n * width > 1 for n, width in zip(rho.shape[:3], static_parameters.tile_shape))
+    # get the number of tiles in each dimension and determine which axes are active
 
-    reduced_x = int(tile_nx) == 1 and int(ntx) == 1
-    reduced_y = int(tile_ny) == 1 and int(nty) == 1
-    reduced_z = int(tile_nz) == 1 and int(ntz) == 1
-    # determine if any of the axes are dummy axes
+    species_weighted_charge = species_config.charge * species_config.weight
+    if spherical:
+        from PyPIC3D.relativity.spherical_symmetry import shell_center_stencil, shell_volumes
+
+        # Accumulate charge before dividing by the radius-dependent volume.
+        dtype = jnp.result_type(species_weighted_charge, particles.x, dx)
+        rho_template = jnp.zeros(rho.shape[3:], dtype=dtype)
+    else:
+        species_weighted_charge = species_weighted_charge / (dx * dy * dz)
+        rho_template = jnp.zeros_like(rho[0, 0, 0])
 
     def deposit_one_tile(x_tile, active_tile, tx, ty, tz):
-        # deposit the current density for a single tile, given the particle positions, velocities, and active mask
         particle_capacity, batch_size, active_indices, n_active = prepare_particle_batches(
             active_tile,
             static_parameters.particle_batch_size,
@@ -81,10 +60,8 @@ def compute_rho(
         x_flat = x_tile.reshape(-1, 3)
         slots_per_species = active_tile.shape[-1]
 
-        x_grid = tiled_grid[0][tx, ty, tz]
-        y_grid = tiled_grid[1][tx, ty, tz]
-        z_grid = tiled_grid[2][tx, ty, tz]
-        # get the grid points for the current tile in each dimension
+        grid = tuple(axis[tx, ty, tz] for axis in tiled_grid)
+        # get the grid coordinates for the current tile
 
         def deposit_batch(batch_index, rho_tile):
             particle_indices, valid = particle_batch_indices(
@@ -95,63 +72,15 @@ def compute_rho(
             )
 
             x_batch = x_flat[particle_indices]
-            x = x_batch[:, 0]
-            y = x_batch[:, 1]
-            z = x_batch[:, 2]
-
             species_indices = particle_indices // slots_per_species
             q_batch = species_weighted_charge[species_indices]
             dq = jnp.where(valid, q_batch, jnp.zeros_like(q_batch))
 
-            _, _, deltax_node, xpts = prepare_particle_axis_stencil(
-                x,
-                x_grid,
-                local_Nx,
-                shape_factor,
-                local_bc,
-                wind=tile_nx * dx,
-                ghost_cells=True,
-            )
-            _, _, deltay_node, ypts = prepare_particle_axis_stencil(
-                y,
-                y_grid,
-                local_Ny,
-                shape_factor,
-                local_bc,
-                wind=tile_ny * dy,
-                ghost_cells=True,
-            )
-            _, _, deltaz_node, zpts = prepare_particle_axis_stencil(
-                z,
-                z_grid,
-                local_Nz,
-                shape_factor,
-                local_bc,
-                wind=tile_nz * dz,
-                ghost_cells=True,
-            )
-            # prepare the particle positions and compute the stencil points and deltas for each axis
-
-            x_weights_node, y_weights_node, z_weights_node = jax.lax.cond(
-                shape_factor == 1,
-                lambda _: get_first_order_weights(deltax_node, deltay_node, deltaz_node, dx, dy, dz),
-                lambda _: get_second_order_weights(deltax_node, deltay_node, deltaz_node, dx, dy, dz),
-                operand=None,
-            )
-            # compute the weights for the node-centered stencil based on the deltas and shape factor
-
-            xpts = jnp.asarray(xpts)
-            ypts = jnp.asarray(ypts)
-            zpts = jnp.asarray(zpts)
-            x_weights_node = jnp.asarray(x_weights_node)
-            y_weights_node = jnp.asarray(y_weights_node)
-            z_weights_node = jnp.asarray(z_weights_node)
-            # convert the stencil points and weights to JAX arrays for further processing
-
-            xpts, x_weights_node = collapse_tiled_axis_stencil(xpts, x_weights_node, local_Nx, reduced_x, g)
-            ypts, y_weights_node = collapse_tiled_axis_stencil(ypts, y_weights_node, local_Ny, reduced_y, g)
-            zpts, z_weights_node = collapse_tiled_axis_stencil(zpts, z_weights_node, local_Nz, reduced_z, g)
-            # collapse the stencil points and weights for each axis, taking into account any reduced axes and guard cells
+            if spherical:
+                stencil = shell_center_stencil(x_batch[:, 0], dx, shape_factor, g)
+            else:
+                stencil = center_stencil(x_batch, grid, (dx, dy, dz), shape_factor, active_axes, g)
+            (xpts, x_weights_node), (ypts, y_weights_node), (zpts, z_weights_node) = stencil
 
             for i in range(xpts.shape[0]):
                 for j in range(ypts.shape[0]):
@@ -186,11 +115,16 @@ def compute_rho(
     deposit_charge = jax.vmap(deposit_charge, in_axes=(0, 0, 0, 0, 0), axis_name=TILE_AXES[0])
     # vectorize the deposit_one_tile function over the tile indices using jax.vmap
 
-    rho = deposit_charge(particles.x, particles.active, tx, ty, tz)
-    # deposit the charge density for all tiles by applying the vectorized deposit_charge function to the particle positions, active mask, and tile indices
+    deposited = deposit_charge(particles.x, particles.active, tx, ty, tz)
+    if spherical:
+        # Origin shares were reflected in the stencil. Discard only outer overlap.
+        nr = static_parameters.tile_shape[0]
+        ray = (0, 0, 0, slice(g, g + nr), g, g)
+        density = deposited[ray] / shell_volumes(nr, dx)
+        return jnp.zeros_like(rho).at[ray].set(density.astype(rho.dtype))
 
     rho = fold_tiled_ghost_cells(
-        rho,
+        deposited,
         static_parameters,
         g,
         bc_type=BC_TYPE_PARTICLE,

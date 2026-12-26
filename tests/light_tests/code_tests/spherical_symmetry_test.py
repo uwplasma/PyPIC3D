@@ -6,13 +6,17 @@ import jax
 import jax.numpy as jnp
 
 from tests.kernel_fixtures import empty_tiled_vector
+from PyPIC3D.deposition.rho import compute_rho
+from PyPIC3D.deposition.GR_direct_deposition import GR_direct_deposition
+from PyPIC3D.diagnostics.fluid_quantities import compute_velocity_field
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
+from PyPIC3D.relativity.energy_momentum_tensor import compute_particle_energy_momentum
+from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric
 from PyPIC3D.relativity.spherical_symmetry import (
-    fold_particles, deposit_profile, build_metric, refresh_vector, sample_particles,
-    particle_sources, direct_current,
+    fold_particles, deposit_profile, refresh_vector, radial_metric_grid,
 )
-from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
+from PyPIC3D.relativity.core import B_FIELD_LOCATIONS, D_FIELD_LOCATIONS, location_grid
 from PyPIC3D.relativity.interpolate_metric import interpolate_metric
 from PyPIC3D.utilities.spherical_plasma_quantities import (
     build_spherical_plasma_parameters_dict, spherical_plasma_quantities,
@@ -56,23 +60,22 @@ class SphericalSymmetryTests(unittest.TestCase):
             shift=compact_field(jnp.stack((.13*r, 0.*r, 0.*r))),
             conformal_factor=compact_field(.8 + .01*r**2),
             conformal_metric=compact_field(diagonal[:, None]*jnp.eye(3)[..., None]))
-        metric = build_metric(state, static, dynamic)
+        metric = build_bssn_metric(state, static, dynamic)
 
         x = jnp.zeros((301, 3)).at[:, 0].set(jnp.linspace(0., 24*dynamic.dx, 301))
-        particles = TiledParticles(x, jnp.zeros_like(x), jnp.ones(301, bool))
-        _, _, sampled = sample_particles(particles, metric, static, dynamic)
         center = jax.tree.map(lambda v: v[0, 0, 0], metric.center)
         grid = tuple(axis[0, 0, 0] for axis in dynamic.grids.tiled_center_grid)
+        ray, axes = radial_metric_grid(center, grid, static.guard_cells)
+        sampled = interpolate_metric(ray, x, axes, static.metric, (True, False, False),
+                                     (static.guard_cells, 0, 0), derivatives=False)
         reference = interpolate_metric(center, x, grid, static.metric, (True, True, True),
                                        (static.guard_cells,)*3, derivatives=False)
         for actual, expected in zip(jax.tree.leaves(sampled), jax.tree.leaves(reference)):
             assert jnp.allclose(actual, expected, rtol=1.e-12, atol=1.e-12)
 
     def test_batched_shell_deposits_match_single_batch(self):
-        from PyPIC3D.relativity import spherical_symmetry as spherical
-
         static, dynamic = spherical_state()
-        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
         zero = empty_tiled_vector(static, dynamic)
         # Seven live shells cross species boundaries and leave a partial last batch.
         r = jnp.array([[.01, .43, jnp.nan, .78], [jnp.nan, 1.25, 1.26, jnp.nan],
@@ -84,13 +87,15 @@ class SphericalSymmetryTests(unittest.TestCase):
                                 jnp.array([.25, .3, .4]), jnp.ones((3, 3), bool).at[1].set(False))
 
         def deposits(p, params):
-            return (particle_sources(p, species, metric, params, dynamic),
-                    direct_current(p, species, zero, metric, params, dynamic))
+            return (compute_particle_energy_momentum(p, species, metric, params, dynamic),
+                    GR_direct_deposition(p, species, zero, metric, params, dynamic))
 
         # Numerical agreement alone would also pass with an unbatched 3D gather.
         def check_gather(geometry, position, grid, name, axes, indices, *, derivatives):
             assert position.shape[0] == small.particle_batch_size
             assert axes == (True, False, False)
+            assert geometry.lapse.shape[1:] == (1, 1)
+            assert indices == (static.guard_cells, 0, 0)
             return interpolate_metric(geometry, position, grid, name, axes, indices, derivatives=derivatives)
 
         compiled = jax.jit(deposits, static_argnums=1)
@@ -98,7 +103,8 @@ class SphericalSymmetryTests(unittest.TestCase):
             full = static._replace(shape_factor=order, particle_batch_size=r.size)
             small = full._replace(particle_batch_size=3)
             reference = compiled(particles, full)
-            with patch.object(spherical, "interpolate_metric", check_gather):
+            with patch("PyPIC3D.relativity.energy_momentum_tensor.interpolate_metric", check_gather), patch(
+                    "PyPIC3D.deposition.GR_direct_deposition.interpolate_metric", check_gather):
                 actual = compiled(particles, small)
             for value, expected in zip(jax.tree.leaves(actual), jax.tree.leaves(reference)):
                 assert jnp.allclose(value, expected, rtol=1.e-12, atol=1.e-12)
@@ -116,7 +122,7 @@ class SphericalSymmetryTests(unittest.TestCase):
 
     def test_grouped_shell_moments_match_independent_deposits(self):
         static, dynamic = spherical_state()
-        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
         r = jnp.array([.01, .75, 2.39, .5])
         x = jnp.stack((r, 0.*r, 0.*r), axis=-1).reshape(1,1,1,1,4,3)
         u = jnp.array([.3, .4, -.2])
@@ -125,7 +131,7 @@ class SphericalSymmetryTests(unittest.TestCase):
         mass = .5*p.active.ravel()
         Gamma = jnp.sqrt(1. + u @ u)
         for order in (1, 2):
-            rho, momentum, stress = particle_sources(p, species, metric, static._replace(shape_factor=order), dynamic)
+            rho, momentum, stress = compute_particle_energy_momentum(p, species, metric, static._replace(shape_factor=order), dynamic)
             for component, weight, parity in ((rho, Gamma, 1.), (momentum[0], u[0], -1.),
                                                (stress[0,0], u[0]**2/Gamma, 1.),
                                                (stress[1,1], (u[1]**2 + u[2]**2)/(2*Gamma), 1.)):
@@ -139,12 +145,12 @@ class SphericalSymmetryTests(unittest.TestCase):
         static, dynamic = spherical_state()
         state = dynamic.bssn_parameters.state
         state = state._replace(conformal_factor=jnp.full_like(state.conformal_factor, .5))
-        metric = build_metric(state, static, dynamic)
+        metric = build_bssn_metric(state, static, dynamic)
         x = jnp.array((.75, 0., 0.)).reshape(1, 1, 1, 1, 1, 3)
         u = jnp.array((.2, .3, .4)).reshape(x.shape)
         particles = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
         species = SpeciesConfig(jnp.array((2.,)), jnp.array((3.,)), jnp.array((.1,)), jnp.ones((1, 3), bool))
-        rho, momentum, stress = jax.jit(lambda p: particle_sources(p, species, metric, static, dynamic))(particles)
+        rho, momentum, stress = jax.jit(lambda p: compute_particle_energy_momentum(p, species, metric, static, dynamic))(particles)
         edges = jnp.arange(25)*dynamic.dx
         proper_volume = 8.*4*jnp.pi/3*(edges[1:]**3 - edges[:-1]**3)
         Gamma = jnp.sqrt(1. + .25*jnp.sum(u*u))
@@ -183,7 +189,7 @@ class SphericalSymmetryTests(unittest.TestCase):
             # The first two cells have eight times their coordinate volume.
             W = jnp.where(jnp.arange(nr) < 2, .5, 1.)
             state = dynamic.bssn_parameters.state._replace(conformal_factor=compact_field(W))
-            metric = build_metric(state, static, dynamic)
+            metric = build_bssn_metric(state, static, dynamic)
             n, T, vth = spherical_plasma_quantities(particles, species, metric, static, dynamic)
             volume = 4*jnp.pi/3 * (8*.2**3 + .37**3 - .2**3)
             assert jnp.allclose(n, jnp.array([.5, 6., 0.])/volume, rtol=1.e-12, atol=1.e-12)
@@ -223,7 +229,7 @@ class SphericalSymmetryTests(unittest.TestCase):
 
     def test_cold_dust_response_is_independent_of_species_partition(self):
         static, dynamic = spherical_state()
-        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
         for bands in (1, 4):
             r = jnp.array([.1, .2, .4, .8]).reshape(1, 1, 1, bands, -1)
             x = jnp.stack((r, 0.*r, 0.*r), axis=-1)
@@ -250,6 +256,72 @@ class SphericalSymmetryTests(unittest.TestCase):
         for order in (1, 2):
             rho = jax.jit(lambda r, q: deposit_profile(r, q, 24, .1, order))(radius, charge)
             assert bool(jnp.isclose(jnp.sum(rho*volume), jnp.sum(charge), rtol=1.e-13, atol=1.e-13))
+
+    def test_charge_and_velocity_use_reflected_center_stencils(self):
+        static, dynamic = spherical_state()
+        g, nr = static.guard_cells, static.tile_shape[0]
+        dx = dynamic.dx
+        ray = (0, 0, 0, slice(g, g+nr), g, g)
+        zero = empty_tiled_vector(static, dynamic)[0]
+        radius = dx*jnp.array([[0., .25, 4., nr-.01], [4., 4.5, nr, jnp.nan]])
+        x = jnp.stack((radius, 0.*radius, 0.*radius), -1)[None, None, None]
+        velocity = jnp.array([[.1, .4, .3, -.1], [-.5, .2, .7, jnp.nan]])
+        u = jnp.stack((velocity, .2*velocity, -.3*velocity), -1)[None, None, None]
+        p = TiledParticles(x, u, jnp.isfinite(x[..., 0]))
+        species = SpeciesConfig(jnp.array([1., -1.]), jnp.ones(2), jnp.array([2., 3.]),
+                                jnp.ones((2, 3), bool))
+        r = jnp.nan_to_num(radius).ravel()
+        w = jnp.where(jnp.isfinite(radius), species.weight[:, None], 0.)
+        q = (species.charge[:, None]*w).ravel()
+        flux = (w*jnp.nan_to_num(velocity)).ravel()
+
+        for order in (1, 2):
+            params = static._replace(shape_factor=order, particle_batch_size=3)
+            rho = compute_rho(p, species, zero, params, dynamic)
+            expected = deposit_profile(r, q, nr, dx, order)
+            assert jnp.allclose(rho, zero.at[ray].set(expected), rtol=1.e-13, atol=1.e-13)
+
+            number = deposit_profile(r, w.ravel(), nr, dx, order)
+            radial = deposit_profile(r, flux, nr, dx, order, parity=-1.)
+            mean = radial/jnp.where(number != 0., number, 1.)
+            vx, vy, vz = (compute_velocity_field(p, zero, i, params, dynamic, species)
+                          for i in range(3))
+            assert jnp.allclose(vx, zero.at[ray].set(mean), rtol=1.e-13, atol=1.e-13)
+            assert jnp.all(vy == 0.) and jnp.all(vz == 0.)
+            if order == 1:
+                # The origin contributes zero flux, the quarter-cell shell half its flux.
+                assert jnp.isclose(vx[ray][0], .1, rtol=0., atol=1.e-14)
+                assert jnp.isclose(rho[ray][0]*4*jnp.pi*dx**3/3, 4., rtol=0., atol=1.e-14)
+
+    def test_direct_current_uses_odd_face_shares_and_shifted_velocity(self):
+        static, dynamic = spherical_state()
+        g, nr = static.guard_cells, static.tile_shape[0]
+        dx = dynamic.dx
+        zero = empty_tiled_vector(static, dynamic)
+        metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
+        center = metric.center
+        metric = metric._replace(center=center._replace(
+            lapse=jnp.full_like(center.lapse, .8), shift=center.shift.at[..., 0].set(.05)))
+
+        # Include a frozen species in a nonzero shift and a shell near the outer face.
+        radius = dx*jnp.array([[0., .25, nr-.25], [1., 2., 3.]])
+        x = jnp.stack((radius, 0.*radius, 0.*radius), -1)[None, None, None]
+        u = jnp.array([.2, .3, -.4])
+        particles = TiledParticles(x, jnp.broadcast_to(u, x.shape), jnp.ones(x.shape[:-1], bool))
+        species = SpeciesConfig(jnp.array([2., -1.]), jnp.ones(2), jnp.array([.3, .4]),
+                                jnp.ones((2, 3), bool).at[1].set(False))
+        vr = .8*u[0]/jnp.sqrt(1. + u @ u) - .05
+        for order in (1, 2):
+            params = static._replace(shape_factor=order, particle_batch_size=2)
+            current = GR_direct_deposition(particles, species, zero, metric, params, dynamic)
+            expected = deposit_profile(radius[0], jnp.full(3, .6*vr), nr, dx, order,
+                                       offset=1., parity=-1.)
+            radial = current[0][0, 0, 0, g:g+nr, g, g]
+            assert jnp.allclose(radial, expected, rtol=1.e-12, atol=1.e-13)
+            # At dr/4 the surviving weight on face dr is 1/4 for both shapes.
+            volume = 4*jnp.pi/3*((1.5*dx)**3 - (.5*dx)**3)
+            assert jnp.isclose(radial[0]*volume, .25*.6*vr, rtol=1.e-12, atol=1.e-13)
+            assert current[0][0, 0, 0, g-1, g, g] == 0.
 
     def test_direct_current_continuity_and_gauss_refine(self):
         from PyPIC3D.diagnostics.static_metric import divergence
@@ -281,11 +353,40 @@ class SphericalSymmetryTests(unittest.TestCase):
 
     def test_flat_metric_on_all_support_locations(self):
         static, dynamic = spherical_state()
-        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
         for sample in (*metric.D, *metric.B, metric.center, metric.vertex):
             assert bool(jnp.allclose(sample.gamma, jnp.eye(3), rtol=1.e-13, atol=1.e-13))
             assert bool(jnp.allclose(sample.lapse, 1., rtol=1.e-13, atol=1.e-13))
             assert bool(jnp.all(jnp.isfinite(sample.gamma)))
+
+    def test_metric_samples_curved_profiles_at_native_yee_locations(self):
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
+
+        static, dynamic = spherical_state()
+        g = static.guard_cells
+        r = (jnp.arange(static.tile_shape[0]) + .5)*dynamic.dx
+        radial = 1. + .2*r**2
+        diagonal = jnp.stack((radial, radial**(-.5), radial**(-.5)))
+        state = dynamic.bssn_parameters.state._replace(
+            lapse=compact_field(.7 + .2*r**2),
+            shift=compact_field(jnp.stack((.13*r, 0.*r, 0.*r))),
+            conformal_factor=compact_field(.8 + .01*r**2),
+            conformal_metric=compact_field(diagonal[:, None]*jnp.eye(3)[..., None]))
+        metric = build_bssn_metric(state, static, dynamic)
+
+        # A second center-to-face average would shift the quadratic lapse.
+        locations = (*D_FIELD_LOCATIONS, *B_FIELD_LOCATIONS, ("C",)*3, ("V",)*3)
+        for sample, location in zip((*metric.D, *metric.B, metric.center, metric.vertex), locations):
+            grid = location_grid(dynamic.grids.tiled_center_grid, dynamic.grids.tiled_vertex_grid, location)
+            point = (g+5, g+1, g-1)
+            xyz = jnp.stack([axis[0, 0, 0, i] for axis, i in zip(grid, point)])
+            index = (0, 0, 0, *point)
+            radius2 = xyz @ xyz
+            assert jnp.isclose(sample.lapse[index], .7 + .2*radius2, rtol=1.e-12, atol=1.e-13)
+            assert jnp.allclose(sample.shift[index], .13*xyz, rtol=1.e-12, atol=1.e-13)
+            assert jnp.isclose(sample.sqrt_gamma[index], (.8 + .01*radius2)**-3, rtol=1.e-12, atol=1.e-13)
+            assert jnp.allclose(sample.gamma @ sample.gamma_inv, jnp.eye(3), rtol=1.e-12, atol=1.e-13)
+            assert jnp.allclose(jnp.linalg.det(sample.gamma), sample.sqrt_gamma**2, rtol=1.e-12, atol=1.e-13)
 
     def test_cosmological_lapse_uses_current_physical_shells(self):
         from PyPIC3D.relativity.spherical_symmetry import compact_field, gravity_rhs
@@ -401,12 +502,12 @@ class SphericalSymmetryTests(unittest.TestCase):
 
     def test_tangential_stress_and_radial_direct_current(self):
         static, dynamic = spherical_state()
-        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
         x = jnp.array((.75, 0., 0.)).reshape(1, 1, 1, 1, 1, 3)
         u = jnp.array((.2, .3, .4)).reshape(x.shape)
         particles = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
         species = SpeciesConfig(jnp.array((2.,)), jnp.array((3.,)), jnp.array((.1,)), jnp.ones((1, 3), bool))
-        rho, momentum, stress = particle_sources(particles, species, metric, static, dynamic)
+        rho, momentum, stress = compute_particle_energy_momentum(particles, species, metric, static, dynamic)
         assert bool(jnp.array_equal(stress[1, 1], stress[2, 2]))
         assert bool(jnp.all(momentum[1:] == 0.))
         assert bool(jnp.all(stress[0, 1] == 0.))
@@ -415,7 +516,7 @@ class SphericalSymmetryTests(unittest.TestCase):
         Gamma = jnp.sqrt(1. + .2**2 + .3**2 + .4**2)
         assert bool(jnp.isclose(jnp.sum(rho[4:, 0, 0]*volume), .3*Gamma, rtol=1.e-12, atol=1.e-12))
         assert bool(jnp.isclose(jnp.sum(stress[1, 1, 4:, 0, 0]*volume), .3*(.3**2+.4**2)/(2*Gamma), rtol=1.e-12, atol=1.e-12))
-        current = direct_current(particles, species, empty_tiled_vector(static, dynamic), metric, static, dynamic)
+        current = GR_direct_deposition(particles, species, empty_tiled_vector(static, dynamic), metric, static, dynamic)
         assert bool(jnp.all(jnp.isfinite(current[0])))
         assert bool(jnp.allclose(current[1][0, 0, 0, :, 3, 4],
                                 -current[1][0, 0, 0, :, 4, 4], rtol=1.e-13, atol=1.e-13))
@@ -425,7 +526,7 @@ class SphericalSymmetryTests(unittest.TestCase):
         static, dynamic = spherical_state()
         r = (jnp.arange(24)+.5)*dynamic.dx
         state = dynamic.bssn_parameters.state._replace(lapse=compact_field(1.+.02*r*r))
-        metric = build_metric(state, static, dynamic)
+        metric = build_bssn_metric(state, static, dynamic)
         local = jax.tree.map(lambda v: v[0, 0, 0], metric.center)
         grid = tuple(v[0, 0, 0] for v in dynamic.grids.tiled_center_grid)
         position = jnp.array((.75, .03, -.02))

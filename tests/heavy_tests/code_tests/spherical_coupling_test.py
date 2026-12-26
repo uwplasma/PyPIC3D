@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from tests.support.spherical_fixtures import spherical_state
 from tests.kernel_fixtures import empty_tiled_vector
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
-from PyPIC3D.relativity.dynamical_relativity import initialize_dynamical_relativity
+from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric, initialize_dynamical_relativity
 from PyPIC3D.solvers.GR_yee.time_loop_dynamical_relativity import time_loop_dynamical_relativity
 from PyPIC3D.solvers.GR_yee.time_loop import time_loop_static_metric
 from PyPIC3D.diagnostics.static_metric import bssn_constraint_norms
@@ -48,25 +48,25 @@ class SphericalCouplingTests(unittest.TestCase):
     def test_central_detection_uses_transverse_shift_derivatives_and_latches(self):
         from JAX_BSSN.evolution.derivatives import divergence_3d
         from PyPIC3D.relativity.punctures import initialize_punctures, discover_punctures
-        from PyPIC3D.relativity.spherical_symmetry import build_metric, compact_field
+        from PyPIC3D.relativity.spherical_symmetry import compact_field
 
         static, dynamic = spherical_state()
         static = static._replace(lapse_deleting=True, current_deposition="esirkepov")
         r = (jnp.arange(24)+.5)*dynamic.dx
         flat = dynamic.bssn_parameters.state
-        origin = initialize_punctures(flat, static, dynamic, metric=build_metric(flat, static, dynamic))
+        origin = initialize_punctures(flat, static, dynamic, metric=build_bssn_metric(flat, static, dynamic))
         assert origin.active.shape == (1,) and not origin.active[0]
         for a, alpha, expected in [(0., .05, False), (-.1, .05, False), (.1, .1, False),
                                    (.1, .5, False), (.1, .05, True)]:
             shift = compact_field(jnp.stack((a*r, 0.*r, 0.*r)))
             state = flat._replace(lapse=alpha*flat.lapse, shift=shift)
-            metric = build_metric(state, static, dynamic)
+            metric = build_bssn_metric(state, static, dynamic)
             beta = jnp.moveaxis(metric.center.shift[0,0,0], -1, 0)
             div = divergence_3d(beta, dynamic.dx)[4,4,4]
             assert jnp.isclose(div, 3*a, rtol=0., atol=1.e-13), div
             origin = discover_punctures(origin, state, static, dynamic, metric=metric)
             assert bool(origin.active[0]) == expected
-        origin = discover_punctures(origin, flat, static, dynamic, metric=build_metric(flat, static, dynamic))
+        origin = discover_punctures(origin, flat, static, dynamic, metric=build_bssn_metric(flat, static, dynamic))
         assert origin.active[0] and jnp.all(origin.position == 0.)
 
     def test_initial_transfer_and_escape_correct_D_once(self):

@@ -19,7 +19,7 @@ from PyPIC3D.particles.particle_batching import (
     particle_batch_indices,
     prepare_particle_batches,
 )
-from PyPIC3D.relativity.core import contravariant_three_velocity
+from PyPIC3D.relativity.core import D_FIELD_LOCATIONS, contravariant_three_velocity
 from PyPIC3D.relativity.interpolate_metric import interpolate_metric, safe_inactive_positions
 from PyPIC3D.relativity.filtering import filter_gr_grid, particle_metric
 
@@ -34,18 +34,25 @@ def GR_direct_deposition(
     dynamic_parameters,
 ):
     """
-    Direct current deposition for a fixed 3+1 metric.
+    Deposit midpoint current in the supplied 3+1 metric.
 
     ``particles.u`` stores covariant spatial components ``u_i``.  Deposition,
     ghost folding, and filtering operate on, and return, the conformal current
     of the densitized Maxwell update
 
         sqrt(gamma) J^i = (q / d^3x) * S(x) * (alpha v^i - beta^i).
+
+    For folded shells, accumulate q dr/dt on radial faces before dividing
+    by the staggered shell volumes and reconstructing Cartesian support.
     """
 
-    if static_parameters.solver == "dynamic_metric_spherical_sym":
-        from PyPIC3D.relativity.spherical_symmetry import direct_current
-        return direct_current(particles, species_config, J, metric, static_parameters, dynamic_parameters)
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    if spherical:
+        from PyPIC3D.pusher.hybrid_boris_geodesic import coordinate_velocity
+        from PyPIC3D.relativity.spherical_symmetry import (
+            radial_metric_grid, refresh_vector, shell_integrals, shell_volumes,
+        )
+
     center_metric = particle_metric(metric, static_parameters, dynamic_parameters)
     tile_shape = tuple(int(width) for width in static_parameters.tile_shape)
     g = int(static_parameters.guard_cells)
@@ -83,7 +90,8 @@ def GR_direct_deposition(
         update_x1 = update_x[species_indices, 0]
         update_x2 = update_x[species_indices, 1]
         update_x3 = update_x[species_indices, 2]
-        dq = q / (dx * dy * dz)
+        if spherical:
+            tile_metric, center_grid = radial_metric_grid(tile_metric, center_grid, g)
 
         metric_at_particles = interpolate_metric(
             tile_metric,
@@ -91,9 +99,18 @@ def GR_direct_deposition(
             center_grid,
             static_parameters.metric,
             active_axes,
-            (g, g, g),
+            (g, 0, 0) if spherical else (g, g, g),
             derivatives=False,
         )
+        if spherical:
+            # Only the radial face current is independent. Mask the complete
+            # coordinate velocity, including the shift, for frozen species.
+            vr = coordinate_velocity(u_cov, metric_at_particles)[:, 0]
+            vr = jnp.where(valid & update_x1, vr, 0.)
+            radial = shell_integrals(x, q * vr, tile_nx, dx, shape_factor, offset=1., parity=-1.)
+            return (current[0] + radial,)
+
+        dq = q / (dx * dy * dz)
         v_con = contravariant_three_velocity(u_cov, metric_at_particles.gamma_inv)
         source_velocity = metric_at_particles.lapse[:, jnp.newaxis] * v_con - metric_at_particles.shift
         vx = source_velocity[:, 0]
@@ -240,7 +257,10 @@ def GR_direct_deposition(
         capacity, batch_size, active_indices, n_active = prepare_particle_batches(
             active_tile, static_parameters.particle_batch_size,
         )
-        current = tuple(jnp.zeros(value.shape[3:], dtype=value.dtype) for value in J)
+        if spherical:
+            current = (jnp.zeros(tile_nx, dtype=dx.dtype),)
+        else:
+            current = tuple(jnp.zeros(value.shape[3:], dtype=value.dtype) for value in J)
         if capacity == 0:
             return tuple(value[None, None, None] for value in current)
 
@@ -266,13 +286,18 @@ def GR_direct_deposition(
     # The global tile index still anchors the unchanged deposition stencil.
     layout = P("tile_x", "tile_y", "tile_z")
     parameters = (grid, (dx, dy, dz), species_weighted_charge, species_config.update_x)
-    Jx, Jy, Jz = jax.shard_map(
+    current = jax.shard_map(
         deposit_owned_tile, mesh=static_parameters.field_mesh, check_vma=False,
         in_specs=(layout, layout, layout, layout, layout, P()), out_specs=layout)(
             particles.x, particles.u, particles.active, tiled_grid, center_metric, parameters)
 
+    if spherical:
+        # Direct deposition uses face-centered shell volumes, not flux areas.
+        radial = current[0][0, 0, 0] / shell_volumes(tile_nx, dx, offset=1.)
+        return refresh_vector(J, static_parameters, D_FIELD_LOCATIONS, profile=radial)
+
     conformal_J = fold_tiled_ghost_cells(
-        (Jx, Jy, Jz),
+        current,
         static_parameters,
         g,
         bc_type=BC_TYPE_PARTICLE,

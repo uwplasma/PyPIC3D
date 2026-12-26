@@ -10,7 +10,6 @@ import jax
 import jax.numpy as jnp
 
 from JAX_BSSN.cartoon.interpolation import lagrange6_nonperiodic
-from JAX_BSSN.bssn.geometry import W_FLOOR_VALUE
 from JAX_BSSN.cartoon.spherical_symmetry.reconstruction import (
     CARTOON_GHOST_CELLS, radial_interpolate, transformation_matrix, enforce_spherical_symmetry,
     reconstruct_cartoon_support, project_cartoon_rhs,
@@ -20,14 +19,7 @@ from JAX_BSSN.evolution.time_evolve import (
     enforce_algebraic_constraints, compute_bssn_rhs_with_matter,
 )
 from PyPIC3D.deposition.shapes import get_axis_weights
-from PyPIC3D.particles.particle_batching import (
-    loop_particle_batches, particle_batch_indices, prepare_particle_batches,
-)
-from PyPIC3D.relativity.core import (
-    Metric, YeeMetric, D_FIELD_LOCATIONS, B_FIELD_LOCATIONS,
-    covariant_lorentz_factor, location_grid,
-)
-from PyPIC3D.relativity.interpolate_metric import interpolate_metric
+from PyPIC3D.relativity.core import D_FIELD_LOCATIONS, location_grid
 
 
 def fold_particles(particles):
@@ -109,23 +101,18 @@ def reconstruct_field(field, x, y, z, dx, asymptotic=0.):
     return identity * tangential + jnp.einsum("i...,j...->ij...", rotation[:, 0], rotation[:, 0]) * (radial - tangential)
 
 
-def build_metric(state, static, dynamic):
-    """Reconstruct conformal geometry at each actual Yee sampling location."""
-    def sample(location):
-        axes = location_grid(dynamic.grids.tiled_center_grid, dynamic.grids.tiled_vertex_grid, location)
-        x, y, z = (axis[0, 0, 0] for axis in axes)
-        x, y, z = x[:, None, None], y[None, :, None], z[None, None, :]
-        W = jnp.maximum(reconstruct_field(state.conformal_factor, x, y, z, dynamic.dx, 1.), W_FLOOR_VALUE)
-        lapse = reconstruct_field(state.lapse, x, y, z, dynamic.dx, 1.)
-        beta = jnp.moveaxis(reconstruct_field(state.shift, x, y, z, dynamic.dx), 0, -1)
-        conformal = jnp.moveaxis(reconstruct_field(state.conformal_metric, x, y, z, dynamic.dx, 1.), (0, 1), (-2, -1))
-        conformal = conformal * jnp.linalg.det(conformal)[..., None, None]**(-1./3.)
-        gamma = conformal / W[..., None, None]**2
-        inverse = jnp.linalg.inv(conformal) * W[..., None, None]**2
-        return Metric(*(value[None, None, None] for value in (lapse, beta, gamma, inverse, W**-3)))
-    return YeeMetric(tuple(sample(loc) for loc in D_FIELD_LOCATIONS),
-                     tuple(sample(loc) for loc in B_FIELD_LOCATIONS),
-                     sample(("C", "C", "C")), sample(("V", "V", "V")))
+def reconstruct_metric(state, dynamic, location):
+    """Sample conformal fields directly at the requested Yee coordinates."""
+    axes = location_grid(dynamic.grids.tiled_center_grid, dynamic.grids.tiled_vertex_grid, location)
+    x, y, z = (axis[0, 0, 0] for axis in axes)
+    x, y, z = x[:, None, None], y[None, :, None], z[None, None, :]
+
+    W = reconstruct_field(state.conformal_factor, x, y, z, dynamic.dx, 1.)
+    lapse = reconstruct_field(state.lapse, x, y, z, dynamic.dx, 1.)
+    beta = jnp.moveaxis(reconstruct_field(state.shift, x, y, z, dynamic.dx), 0, -1)
+    conformal = reconstruct_field(state.conformal_metric, x, y, z, dynamic.dx, 1.)
+    conformal = jnp.moveaxis(conformal, (0, 1), (-2, -1))
+    return tuple(value[None, None, None] for value in (W, lapse, beta, conformal))
 
 
 def refresh_vector(vector, static, locations, *, magnetic=False, profile=None):
@@ -189,6 +176,13 @@ def radial_shape_stencil(radius, dx, shape_order, *, offset=.5, parity=1.):
     return index, weights
 
 
+def shell_center_stencil(radius, dx, shape_order, g):
+    """Place reflected shell shares on the single physical ray of a PIC tile."""
+    index, weights = radial_shape_stencil(radius, dx, shape_order)
+    transverse = jnp.full((1, radius.size), g), jnp.ones_like(weights[:1])
+    return (index + g, weights), transverse, transverse
+
+
 def shell_integrals(radius, values, nr, dx, shape_order, *, offset=.5, parity=1.):
     """Sum particle weights in each shell using the reflected CIC/TSC stencil."""
     index, weights = radial_shape_stencil(radius, dx, shape_order, offset=offset,
@@ -212,70 +206,17 @@ def deposit_profile(radius, values, nr, dx, shape_order, *, offset=.5, parity=1.
     return result / shell_volumes(nr, dx, offset)
 
 
-def sample_particles(particles, metric, static, dynamic):
-    """Sample one batch of folded shells on the positive x ray."""
-    x = particles.x.reshape(-1, 3)
-    active = particles.active.reshape(-1)
-    x = jnp.where(active[:, None], x, jnp.array((.5*dynamic.dx, 0., 0.)))
-    u = jnp.where(active[:, None], particles.u.reshape(-1, 3), 0.)
-
-    # Only the pusher needs off-axis midpoints and transverse derivatives.
-    g = static.guard_cells
-    x_grid, y_grid, z_grid = (axis[0, 0, 0] for axis in dynamic.grids.tiled_center_grid)
-    grid = x_grid, y_grid[g:g+1], z_grid[g:g+1]
-    geometry = jax.tree.map(lambda v: v[0, 0, 0, :, g:g+1, g:g+1], metric.center)
-    sampled = interpolate_metric(geometry, x, grid, static.metric, (True, False, False),
-                                 (g, 0, 0), derivatives=False)
-    return x, u, sampled
-
-
-def deposit_shell_batches(particles, metric, static, dynamic, deposit, total):
-    """Accumulate shell integrals before volume normalization or flux reconstruction."""
-    capacity, batch_size, active_indices, n_active = prepare_particle_batches(
-        particles.active, static.particle_batch_size)
-    x = particles.x.reshape(-1, 3)
-    u = particles.u.reshape(-1, 3)
-    slots_per_species = particles.active.shape[-1]
-
-    def deposit_batch(batch_index, total):
-        indices, valid = particle_batch_indices(active_indices, n_active, batch_index, batch_size)
-        batch = particles._replace(x=x[indices], u=u[indices], active=valid)
-        position, momentum, geometry = sample_particles(batch, metric, static, dynamic)
-        # Padded lanes repeat the last live slot and must carry zero mass or charge.
-        return total + deposit(position[:, 0], momentum, geometry, indices // slots_per_species, valid)
-
-    return loop_particle_batches(deposit_batch, total, n_active, batch_size, capacity)
+def radial_metric_grid(metric, grid, g):
+    """Restrict a local center metric and its coordinates to the folded particle ray."""
+    x, y, z = grid
+    center = jax.tree.map(lambda a: a[:, g:g+1, g:g+1], metric)
+    return center, (x, y[g:g+1], z[g:g+1])
 
 
 def shell_charge(mask, species):
     """Signed charge of whole shells, including any overlap with the outer face."""
     counts = jnp.sum(mask, axis=(0, 1, 2, 4))
     return jnp.sum(counts * species.charge * species.weight)
-
-
-def charge_density(particles, species, template, static, dynamic):
-    q = jnp.broadcast_to((species.charge * species.weight)[:, None], particles.active.shape[-2:]).reshape(-1)
-    q = jnp.where(particles.active.reshape(-1), q, 0.)
-    radius = jnp.where(particles.active.reshape(-1), particles.x[..., 0].reshape(-1), 0.)
-    rho = deposit_profile(radius, q, static.tile_shape[0], dynamic.dx, static.shape_factor)
-    g = static.guard_cells
-    result = jnp.zeros_like(template)
-    return result.at[0, 0, 0, g:g+static.tile_shape[0], g, g].set(rho)
-
-
-def fluid_velocity(particles, species, template, static, dynamic):
-    """Shell number-weighted radial mean of already converted three-velocity."""
-    active = particles.active.reshape(-1)
-    radius = jnp.where(active, particles.x[..., 0].reshape(-1), 0.)
-    weight = jnp.broadcast_to(species.weight[:, None], particles.active.shape[-2:]).reshape(-1)
-    weight = jnp.where(active, weight, 0.)
-    value = jnp.where(active, weight*particles.u[..., 0].reshape(-1), 0.)
-    number = deposit_profile(radius, weight, static.tile_shape[0], dynamic.dx, static.shape_factor)
-    flux = deposit_profile(radius, value, static.tile_shape[0], dynamic.dx, static.shape_factor, parity=-1.)
-    mean = jnp.where(number != 0., flux/jnp.where(number != 0., number, 1.), 0.)
-    g = static.guard_cells
-    radial = jnp.zeros_like(template).at[0, 0, 0, g:-g, g, g].set(mean)
-    return radial, jnp.zeros_like(template), jnp.zeros_like(template)
 
 
 def shell_flux_current(flux, template, static, dynamic):
@@ -300,51 +241,6 @@ def shell_current(current, particles, escaped, species, static, dynamic):
 
     flux = jax.lax.cond(jnp.any(escaped), escape_flux, lambda f: f, flux)
     return shell_flux_current(flux, current, static, dynamic)
-
-
-def radial_charge_velocity(species, index, valid, u, geometry):
-    """Signed macrocharge and radial coordinate velocity of a folded batch."""
-    Gamma = covariant_lorentz_factor(u, geometry.gamma_inv)
-    velocity = geometry.lapse*jnp.einsum("...j,...j->...", geometry.gamma_inv[:, 0], u)/Gamma - geometry.shift[:, 0]
-    charge = jnp.where(valid, (species.charge*species.weight)[index], 0.)
-    return charge, jnp.where(valid & species.update_x[index, 0], velocity, 0.)
-
-
-def direct_current(particles, species, template, metric, static, dynamic):
-    nr = static.tile_shape[0]
-
-    def deposit(radius, u, geometry, index, valid):
-        charge, velocity = radial_charge_velocity(species, index, valid, u, geometry)
-        return shell_integrals(radius, charge*velocity, nr, dynamic.dx, static.shape_factor,
-                               offset=1., parity=-1.)
-
-    current = deposit_shell_batches(particles, metric, static, dynamic, deposit, jnp.zeros(nr, dynamic.dx.dtype))
-    radial = current / shell_volumes(nr, dynamic.dx, offset=1.)
-    return refresh_vector(template, static, D_FIELD_LOCATIONS, profile=radial)
-
-
-def particle_sources(particles, species, metric, static, dynamic):
-    nr, dx, order = static.tile_shape[0], dynamic.dx, static.shape_factor
-    g = static.guard_cells
-
-    def deposit(radius, u, geometry, index, valid):
-        Gamma = covariant_lorentz_factor(u, geometry.gamma_inv)
-        mass = jnp.where(valid, (species.mass*species.weight)[index], 0.)
-        # Only radial momentum changes sign across the origin.
-        even = jnp.stack((mass*Gamma, mass*u[:, 0]**2/Gamma,
-                          mass*(u[:, 1]**2 + u[:, 2]**2)/(2*Gamma)))
-        return jnp.vstack((shell_integrals(radius, even, nr, dx, order),
-                           shell_integrals(radius, mass*u[:, 0], nr, dx, order, parity=-1.)))
-
-    moments = deposit_shell_batches(particles, metric, static, dynamic, deposit, jnp.zeros((4, nr), dx.dtype))
-    proper_volume = shell_volumes(nr, dx) * metric.center.sqrt_gamma[0, 0, 0, g:g+nr, g, g]
-    rho, Srr, Stt, Sr = moments / proper_volume
-
-    zero = jnp.zeros_like(rho)
-    momentum = jnp.stack((Sr, zero, zero))
-    stress = jnp.stack((jnp.stack((Srr, zero, zero)),
-                        jnp.stack((zero, Stt, zero)), jnp.stack((zero, zero, Stt))))
-    return compact_field(rho), compact_field(momentum), compact_field(stress)
 
 
 def reconstruct_sources(state, parameters, *profiles):

@@ -8,8 +8,10 @@ import jax.numpy as jnp
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.relativity.punctures import Punctures, capture_particles, initialize_punctures
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
+from PyPIC3D.relativity.energy_momentum_tensor import compute_particle_energy_momentum
+from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric
 from PyPIC3D.relativity.spherical_symmetry import (
-    build_metric, compact_field, particle_boundary, fold_particles, particle_sources,
+    compact_field, particle_boundary, fold_particles,
 )
 
 
@@ -56,9 +58,9 @@ class SphericalParticleBoundaryTests(unittest.TestCase):
         assert jnp.array_equal(p.active.ravel(), jnp.array([True, True, True, False]))
         species = SpeciesConfig(jnp.array([0.]), jnp.array([1.]), jnp.array([1.]), jnp.ones((1, 3), bool))
         state = dynamic.bssn_parameters.state
-        flat = build_metric(state, static, dynamic)
+        flat = build_bssn_metric(state, static, dynamic)
         volume = 4*jnp.pi/3*((r+.5*dynamic.dx)**3-(r-.5*dynamic.dx)**3)
-        rho, _, _ = particle_sources(p, species, flat, static, dynamic)
+        rho, _, _ = compute_particle_energy_momentum(p, species, flat, static, dynamic)
         assert jnp.isclose(rho[4:,0,0] @ volume, 3., rtol=1.e-12, atol=1.e-12)
 
         # A central pocket of low lapse removes the innermost shell and
@@ -66,13 +68,13 @@ class SphericalParticleBoundaryTests(unittest.TestCase):
         shift = compact_field(jnp.stack((.05*r, 0.*r, 0.*r)))
         state = state._replace(lapse=compact_field(.075+.25*r*r), shift=shift,
                                conformal_factor=compact_field(r/(.3+(r-.65)**2)))
-        metric = build_metric(state, static, dynamic)
+        metric = build_bssn_metric(state, static, dynamic)
         assert jnp.argmin(r/state.conformal_factor[4:,0,0]) == 6
         origin = initialize_punctures(state, static, dynamic, metric=metric)
         q, origin, _ = capture_particles(p, species, static, dynamic, origin)
         assert origin.active[0] and origin.charge[0] == 0.
         assert jnp.array_equal(q.active.ravel(), jnp.array([False, True, True, False]))
-        rho, _, _ = particle_sources(q, species, metric, static, dynamic)
+        rho, _, _ = compute_particle_energy_momentum(q, species, metric, static, dynamic)
         assert jnp.isclose(rho[4:,0,0] @ (volume/state.conformal_factor[4:,0,0]**3),
                            2., rtol=1.e-12, atol=1.e-12)
         again, _, _ = capture_particles(q, species, static, dynamic, origin)

@@ -11,6 +11,7 @@ from demos.dynamical_relativity.spherically_symmetric_charge_collapse.initial_da
 from tests.kernel_fixtures import empty_tiled_vector
 from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
+from PyPIC3D.deposition.rho import compute_rho
 from PyPIC3D.diagnostics.static_metric import (
     electromagnetic_constraints, shell_continuity_error, spherical_gauss_residual, total_charge_density,
 )
@@ -18,8 +19,9 @@ from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.punctures import Punctures, capture_particles
 from PyPIC3D.solvers.GR_yee.time_loop import time_loop_static_metric
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
+from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric
 from PyPIC3D.relativity.spherical_symmetry import (
-    build_metric, shell_current, shell_flux_current, charge_density,
+    shell_current, shell_flux_current,
     shell_integrals,
 )
 
@@ -89,8 +91,8 @@ class CartoonCurrentTests(unittest.TestCase):
                 static = static._replace(shape_factor=shape, current_deposition="esirkepov")
                 raw = Esirkepov_current(old, new, species, zero, static, dynamic)
                 J = shell_current(raw, new, jnp.zeros_like(new.active), species, static, dynamic)
-                before = charge_density(old, species, zero[0], static, dynamic)[ray]
-                after = charge_density(new, species, zero[0], static, dynamic)[ray]
+                before = compute_rho(old, species, zero[0], static, dynamic)[ray]
+                after = compute_rho(new, species, zero[0], static, dynamic)[ray]
                 flux = dt*4*jnp.pi*faces**2*J[0][ray]
                 assert jnp.allclose(flux, -jnp.cumsum(volume*(after-before)), rtol=0., atol=1.e-14)
                 assert jnp.all(J[1][ray] == -J[1][0,0,0,g:-g,g-1,g])
@@ -214,7 +216,7 @@ class CartoonCurrentTests(unittest.TestCase):
                 origin = Punctures(jnp.zeros(1), jnp.zeros((1,3)), jnp.ones(1, bool))
                 dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(punctures=origin))
                 zero = empty_tiled_vector(static, dynamic)
-                metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+                metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
                 q = sign*.25
                 species = SpeciesConfig(sign*jnp.array([1., 1., -1.]), jnp.ones(3), jnp.array([.25, .125, .5]),
                                         jnp.ones((3,3), bool).at[1].set(False))
@@ -274,7 +276,7 @@ class CartoonCurrentTests(unittest.TestCase):
         static, dynamic = spherical_state()
         static = static._replace(current_deposition="esirkepov")
         zero = empty_tiled_vector(static, dynamic)
-        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
+        metric = build_bssn_metric(dynamic.bssn_parameters.state, static, dynamic)
         fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), metric, (zero, zero), jnp.array(False))
         species = SpeciesConfig(jnp.ones(1), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
         x = jnp.zeros((1,1,1,1,3,3)).at[..., 0].set(jnp.array([.028, 2.38, jnp.nan]))
@@ -300,7 +302,7 @@ class CartoonCurrentTests(unittest.TestCase):
         state = bssn.state._replace(conformal_factor=.8*bssn.state.conformal_factor)
         dynamic = dynamic._replace(bssn_parameters=bssn._replace(state=state, punctures=origin))
         zero = empty_tiled_vector(static, dynamic)
-        metric = build_metric(state, static, dynamic)
+        metric = build_bssn_metric(state, static, dynamic)
         fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), metric, (zero, zero), jnp.array(False))
         x = jnp.zeros((1,1,1,1,1,3))
         p = TiledParticles(x, x, jnp.zeros(x.shape[:-1], bool))
@@ -310,7 +312,7 @@ class CartoonCurrentTests(unittest.TestCase):
         assert escaped == 0. and tracker.charge[0] == -.25
         assert jnp.all(budget.removed_grid_charge == 0.)
         assert all(jnp.all(v == 0.) for v in result[2])
-        assert jnp.all(charge_density(end, species, zero[0], static, dynamic) == 0.)
+        assert jnp.all(compute_rho(end, species, zero[0], static, dynamic) == 0.)
         fields = fields[:7] + ((zero, zero, zero, dynamic.dt/2), fields[8])
         output = build_field_output_map(fields, end, species, static, dynamic, include_charge_density=True)
         ray = (0,0,0,slice(4,-4),4,4)

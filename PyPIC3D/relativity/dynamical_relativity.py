@@ -121,10 +121,9 @@ def tiles_to_bssn(values, static_parameters):
 
 
 def build_bssn_metric(state, static_parameters, dynamic_parameters):
-    """Average conformal geometry to Yee sites before deriving physical tensors."""
-    if static_parameters.solver == "dynamic_metric_spherical_sym":
-        from PyPIC3D.relativity.spherical_symmetry import build_metric
-        return build_metric(state, static_parameters, dynamic_parameters)
+    """Sample conformal geometry at Yee sites before deriving physical tensors."""
+    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+
     def geometry_tiles(value):
         if state.conformal_factor.ndim == 6:
             from JAX_BSSN.parallel import refresh_tiled_field
@@ -139,25 +138,34 @@ def build_bssn_metric(state, static_parameters, dynamic_parameters):
             return crop_bssn_halos(value, static_parameters, extra_guard=1)
         return bssn_to_tiles(value, static_parameters, extra_guard=1)
 
-    W = geometry_tiles(state.conformal_factor)
-    lapse = geometry_tiles(state.lapse)
-    shift = geometry_tiles(state.shift)
-    conformal = geometry_tiles(state.conformal_metric)
+    if spherical:
+        from PyPIC3D.relativity.spherical_symmetry import reconstruct_metric
+    else:
+        W = geometry_tiles(state.conformal_factor)
+        lapse = geometry_tiles(state.lapse)
+        shift = geometry_tiles(state.shift)
+        conformal = geometry_tiles(state.conformal_metric)
 
     def sample(location):
-        # The extra halo supplies the upper neighbour of the outer metric guard.
-        def transfer(value):
-            return location_interpolate(value, ("C", "C", "C"), location)[..., 1:-1, 1:-1, 1:-1]
+        if spherical:
+            w, alpha, beta, gamma = reconstruct_metric(state, dynamic_parameters, location)
+        else:
+            # The extra halo supplies the upper neighbour of the outer metric guard.
+            def transfer(value):
+                return location_interpolate(value, ("C", "C", "C"), location)[..., 1:-1, 1:-1, 1:-1]
 
-        w = jnp.maximum(transfer(W), W_FLOOR_VALUE)
-        gamma = jnp.stack(tuple(jnp.stack(tuple(transfer(conformal[i, j]) for j in range(3)))
-                                for i in range(3)))
-        gamma = jnp.moveaxis(gamma, (0, 1), (-2, -1))
+            w, alpha = transfer(W), transfer(lapse)
+            beta = jnp.stack(tuple(transfer(shift[i]) for i in range(3)), axis=-1)
+            gamma = jnp.stack(tuple(jnp.stack(tuple(transfer(conformal[i, j]) for j in range(3)))
+                                    for i in range(3)))
+            gamma = jnp.moveaxis(gamma, (0, 1), (-2, -1))
+
+        # Interpolation need not preserve the unit conformal determinant.
+        w = jnp.maximum(w, W_FLOOR_VALUE)
         gamma = gamma * jnp.linalg.det(gamma)[..., None, None] ** (-1.0 / 3.0)
         physical = gamma / w[..., None, None] ** 2
         inverse = jnp.linalg.inv(gamma) * w[..., None, None] ** 2
-        beta = jnp.stack(tuple(transfer(shift[i]) for i in range(3)), axis=-1)
-        return Metric(transfer(lapse), beta, physical, inverse, w**-3)
+        return Metric(alpha, beta, physical, inverse, w**-3)
 
     return YeeMetric(tuple(sample(location) for location in D_FIELD_LOCATIONS),
                      tuple(sample(location) for location in B_FIELD_LOCATIONS),

@@ -229,22 +229,17 @@ def build_field_output_map(
             particles = particles._replace(u=particle_three_velocity(
                 particles, fields[6].center, static_parameters, dynamic_parameters))
         velocity_template = J[0]
-        if static_parameters.solver == "dynamic_metric_spherical_sym":
-            from PyPIC3D.relativity.spherical_symmetry import fluid_velocity
-            field_map["fluid_velocity"] = fluid_velocity(
-                particles, species_config, velocity_template, static_parameters, dynamic_parameters)
-        else:
-            field_map["fluid_velocity"] = tuple(
-                compute_velocity_field(
-                    particles,
-                    velocity_template,
-                    direction,
-                    static_parameters,
-                    dynamic_parameters,
-                    species_config=species_config,
-                )
-                for direction in range(3)
+        field_map["fluid_velocity"] = tuple(
+            compute_velocity_field(
+                particles,
+                velocity_template,
+                direction,
+                static_parameters,
+                dynamic_parameters,
+                species_config=species_config,
             )
+            for direction in range(3)
+        )
 
     return field_map
 
