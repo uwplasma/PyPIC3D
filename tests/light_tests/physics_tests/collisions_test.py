@@ -43,7 +43,9 @@ class TestCollisions(unittest.TestCase):
         gas = ("mcc", 0, 3e22, 0., 6.6e-26)
         cx = ("charge_exchange", 0., (0., 1e9), (1e-19, 1e-19), -1, -1)
         blocked = ("excitation", 15., (0., 1e9), (1e-16, 1e-16), -1, -1)
-        control, _ = run((gas + ((cx,),),), particles, config)
+        # Keep the process count fixed so both runs split the same number of PRNG keys.
+        zero_sigma = ("excitation", 15., (0., 1e9), (0., 0.), -1, -1)
+        control, _ = run((gas + ((cx, zero_sigma),),), particles, config)
         mixed, _ = run((gas + ((cx, blocked),),), particles, config)
         hits = jnp.all(control.u == 0., axis=-1)
         assert 0 < hits.sum() < particles.active.sum()
