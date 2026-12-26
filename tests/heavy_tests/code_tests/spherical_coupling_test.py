@@ -138,38 +138,49 @@ class SphericalCouplingTests(unittest.TestCase):
             assert jnp.all(jnp.asarray(diagnostics["shell_charge_error"]) < 1.e-14)
             assert all(jnp.all(component == 0.) for component in fields[2])
 
-    def test_shell_current_history_under_uniform_lapse_change(self):
+    def test_spherical_push_is_independent_of_field_history(self):
         from PyPIC3D.relativity.dynamical_relativity import build_bssn_metric, rephase_pic_state
 
         static, dynamic = spherical_state()
-        static = static._replace(current_deposition="esirkepov")
         x = jnp.array([.77, 0., 0.]).reshape(1,1,1,1,1,3)
         u = jnp.array([.12, 0., 0.]).reshape(x.shape)
-        p = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
+        particles = TiledParticles(x, u, jnp.ones(x.shape[:-1], bool))
         species = SpeciesConfig(jnp.array([.25]), jnp.ones(1), jnp.ones(1), jnp.ones((1,3), bool))
         zero = empty_tiled_vector(static, dynamic)
-        fields = (zero, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
-        p, fields, dynamic = initialize_dynamical_relativity(p, species, fields, static, dynamic)
+        D = (zero[0] + .1, zero[1], zero[2])
+        initial = (D, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
         ray = (0,0,0,slice(4,-4),4,4)
-        J0 = fields[2][0][ray]
-        Jy0 = fields[2][1][ray]
-        assert jnp.max(jnp.abs(Jy0)) > 0.
-        h = fields[7][3]
-        assert jnp.max(jnp.abs(J0)) > 0.
-        assert jnp.allclose(fields[7][0][0][ray], 4*jnp.pi*h*J0, rtol=1.e-13, atol=1.e-15)
 
-        # A constant lapse change scales the coordinate velocity and therefore
-        # the endpoint-weight derivative. The common-time D remains at zero.
-        state = dynamic.bssn_parameters.state
-        state = state._replace(lapse=.5*state.lapse)
-        metric = build_bssn_metric(state, static, dynamic)
-        dynamic = dynamic._replace(bssn_parameters=dynamic.bssn_parameters._replace(state=state))
-        rephase = jax.jit(lambda p,f: rephase_pic_state(p, species, f, metric, static, dynamic))
-        p, fields = rephase(p, fields)
-        assert jnp.all(fields[0][0][ray] == 0.)
-        assert jnp.allclose(fields[2][0][ray], .5*J0, rtol=1.e-12, atol=1.e-14)
-        assert jnp.allclose(fields[2][1][ray], .5*Jy0, rtol=1.e-12, atol=1.e-14)
-        assert jnp.allclose(fields[7][0][0][ray], 4*jnp.pi*h*.5*J0, rtol=1.e-12, atol=1.e-14)
+        for method in ("GR_direct", "esirkepov"):
+            static = static._replace(current_deposition=method)
+            p, fields, params = initialize_dynamical_relativity(particles, species, initial, static, dynamic)
+            assert jnp.allclose(fields[0][0][ray], .1, rtol=0., atol=1.e-14)
+            assert all(jnp.all(v == 0.) for v in (*fields[2], *fields[7][0]))
+
+            # Changing lapse rephases the momentum while preserving the deposited current.
+            state = params.bssn_parameters.state
+            state = state._replace(lapse=.5*state.lapse)
+            params = params._replace(bssn_parameters=params.bssn_parameters._replace(state=state))
+            metric = build_bssn_metric(state, static, params)
+
+            @jax.jit
+            def advance(p, fields):
+                p, fields = rephase_pic_state(p, species, fields, metric, static, params)
+                pic = params._replace(dt=fields[7][3])
+                native = fields[:7] + (fields[7][:2], fields[8])
+                after, advanced = time_loop_static_metric(p, species, native, static, pic)
+                return p.u, fields[2], after.x, after.u, advanced[0], advanced[2]
+
+            # Perturb both incoming J and previous D while holding physical D fixed.
+            altered = fields[:2] + (D,) + fields[3:7] + ((D, *fields[7][1:]), fields[8])
+            seeded = advance(p, fields)
+            perturbed = advance(p, altered)
+            assert jnp.max(jnp.abs(seeded[0] - p.u)) > 0.
+            assert jnp.max(jnp.abs(seeded[-1][0][ray])) > 0.
+            for result, expected in ((seeded, zero), (perturbed, D)):
+                assert jnp.allclose(result[1][0], expected[0], rtol=0., atol=1.e-14)
+            for value, expected in zip(jax.tree.leaves(seeded[2:]), jax.tree.leaves(perturbed[2:])):
+                assert jnp.allclose(value, expected, rtol=0., atol=1.e-14)
 
     def test_one_cell_check_sees_transverse_motion_before_folding(self):
         static, dynamic = spherical_state()

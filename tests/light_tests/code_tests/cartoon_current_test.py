@@ -20,7 +20,7 @@ from PyPIC3D.solvers.GR_yee.time_loop import time_loop_static_metric
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
 from PyPIC3D.relativity.spherical_symmetry import (
     build_metric, shell_current, shell_flux_current, charge_density,
-    shell_integrals, shell_history_current,
+    shell_integrals,
 )
 
 
@@ -28,7 +28,6 @@ class CartoonCurrentTests(unittest.TestCase):
     def test_integer_shell_charge(self):
         static, dynamic = spherical_state()
         static = static._replace(current_deposition="esirkepov")
-        metric = build_metric(dynamic.bssn_parameters.state, static, dynamic)
         zero = empty_tiled_vector(static, dynamic)
         nr = static.tile_shape[0]
         # At r = 2 dx both CIC and TSC split the unit charge evenly.
@@ -47,20 +46,6 @@ class CartoonCurrentTests(unittest.TestCase):
                 assert jnp.allclose(Q, Q_float, rtol=0., atol=1.e-14)
                 assert jnp.allclose(Q[1:3], .5, rtol=0., atol=1.e-14)
                 assert jnp.isclose(Q.sum(), 1., rtol=0., atol=1.e-14)
-
-                history = shell_history_current(old, integer, zero, metric, static, dynamic)
-                reference = shell_history_current(old, floating, zero, metric, static, dynamic)
-                assert jnp.max(jnp.abs(history[0])) > 0.
-                faces = (jnp.arange(nr)+1)*dynamic.dx
-                ray = (0, 0, 0, slice(4,-4), 4, 4)
-                flux = 4*jnp.pi*faces**2*history[0][ray]
-                # At 2 dx both shapes transfer charge across the second face at v/dx.
-                velocity = .2/jnp.sqrt(1. + .2**2)
-                expected_flux = jnp.zeros(nr).at[1].set(velocity/dynamic.dx)
-                assert jnp.allclose(flux, expected_flux, rtol=0., atol=1.e-14)
-                for value, expected in zip(history, reference):
-                    assert jnp.all(jnp.isfinite(value))
-                    assert jnp.allclose(value, expected, rtol=0., atol=1.e-14)
 
                 raw = Esirkepov_current(old, new, integer, zero, static, dynamic)
                 J = shell_current(raw, new, ~new.active, integer, static, dynamic)

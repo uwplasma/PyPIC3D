@@ -310,23 +310,6 @@ def radial_charge_velocity(species, index, valid, u, geometry):
     return charge, jnp.where(valid & species.update_x[index, 0], velocity, 0.)
 
 
-def shell_history_current(particles, species, template, metric, static, dynamic):
-    """Instantaneous trajectory-current limit for leapfrog seeding and metric rephasing."""
-    nr = static.tile_shape[0]
-
-    def deposit(radius, u, geometry, index, valid):
-        charge, velocity = radial_charge_velocity(species, index, valid, u, geometry)
-
-        def deposited(r):
-            return shell_integrals(r, charge, nr, dynamic.dx, static.shape_factor)
-
-        _, rate = jax.jvp(deposited, (radius,), (velocity,))
-        return rate
-
-    rate = deposit_shell_batches(particles, metric, static, dynamic, deposit, jnp.zeros(nr, dynamic.dx.dtype))
-    return shell_flux_current(-jnp.cumsum(rate), template, static, dynamic)
-
-
 def direct_current(particles, species, template, metric, static, dynamic):
     nr = static.tile_shape[0]
 

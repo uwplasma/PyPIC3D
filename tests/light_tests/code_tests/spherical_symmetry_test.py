@@ -10,7 +10,7 @@ from tests.support.spherical_fixtures import spherical_state
 from PyPIC3D.particles.particle_class import TiledParticles, SpeciesConfig
 from PyPIC3D.relativity.spherical_symmetry import (
     fold_particles, deposit_profile, build_metric, refresh_vector, sample_particles,
-    particle_sources, direct_current, shell_history_current,
+    particle_sources, direct_current,
 )
 from PyPIC3D.relativity.core import D_FIELD_LOCATIONS
 from PyPIC3D.relativity.interpolate_metric import interpolate_metric
@@ -85,8 +85,7 @@ class SphericalSymmetryTests(unittest.TestCase):
 
         def deposits(p, params):
             return (particle_sources(p, species, metric, params, dynamic),
-                    direct_current(p, species, zero, metric, params, dynamic),
-                    shell_history_current(p, species, zero, metric, params, dynamic))
+                    direct_current(p, species, zero, metric, params, dynamic))
 
         # Numerical agreement alone would also pass with an unbatched 3D gather.
         def check_gather(geometry, position, grid, name, axes, indices, *, derivatives):
@@ -106,9 +105,9 @@ class SphericalSymmetryTests(unittest.TestCase):
 
             # Frozen shells still source gravity but carry no current.
             frozen = particles._replace(active=particles.active & ~species.update_x[:, 0, None])
-            (rho, _, _), direct, history = compiled(frozen, small)
+            (rho, _, _), direct = compiled(frozen, small)
             assert jnp.max(rho) > 0.
-            assert all(jnp.all(v == 0.) for v in (*direct, *history))
+            assert all(jnp.all(v == 0.) for v in direct)
 
         inactive = particles._replace(active=jnp.zeros_like(particles.active))
         empty = jax.tree.map(lambda v: v[:, :, :, :, :0], particles)

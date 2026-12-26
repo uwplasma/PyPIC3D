@@ -273,12 +273,10 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
         capture_species = species._replace(update_x=jnp.ones_like(species.update_x))
         transfer = Esirkepov_current(initial_particles, captured, capture_species, zero,
                                      static_parameters, native_parameters)
-    history_deposition = GR_direct_deposition
     shell_method = spherical and static_parameters.current_deposition == "esirkepov"
     if shell_method:
-        from PyPIC3D.relativity.spherical_symmetry import shell_current, shell_history_current
+        from PyPIC3D.relativity.spherical_symmetry import shell_current
         transfer = shell_current(transfer, particles, escaped, species, static_parameters, native_parameters)
-        history_deposition = shell_history_current
     elif tracking_punctures:
         transfer = tuple(filter_gr_grid(value, static_parameters, native_parameters, tiled=True)
                          for value in transfer)
@@ -289,8 +287,9 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
 
     current = zero
     if particles.active.size:
-        current = history_deposition(particles, species, zero, metric,
-                                      static_parameters, native_parameters)
+        if not spherical:
+            current = GR_direct_deposition(particles, species, zero, metric,
+                                           static_parameters, native_parameters)
         push_D, push_B = add_external_fields(D, B, external)
         particles, _ = hybrid_boris_geodesic_push(
             particles, species, push_D, push_B, metric, static_parameters,
@@ -302,7 +301,8 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
 
     E = compute_covariant_E(D, B, metric)
     H = compute_covariant_H(D, B, metric, solver=static_parameters.solver)
-    previous_D = update_D(D, H, current, metric, static_parameters, native_parameters, -h, absorber=da)
+    # With B = H = 0 the spherical update needs only D and the new trajectory current.
+    previous_D = zero if spherical else update_D(D, H, current, metric, static_parameters, native_parameters, -h, absorber=da)
     staggered_B = update_B(E, B, metric, static_parameters, native_parameters, -h / 2, absorber=ba)
     previous_B = update_B(E, B, metric, static_parameters, native_parameters, -1.5 * h, absorber=ba)
     history = (previous_D, previous_B, B, h, absorber)
@@ -324,7 +324,8 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
     in coordinate velocity; it is not a new charge-conserving deposit. Direct
     currents retain the matched coupling filter in both generators. Particle
     gathers use that same filter without smoothing stored fields or geometry.
-    Punctures supply their motion current to both history generators. Capture
+    Spherical symmetry only requires momentum rephasing.
+    Cartesian punctures supply their motion current to both history generators. Capture
     is handled by the following PIC interval, not by a metric change.
     """
     D, B, current, rho, phi, external, old_metric, history, overflow = fields
@@ -346,17 +347,14 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
         # Supplied midpoint momenta predate the metric switch and may contain
         # particles removed by an earlier boundary event.
     zero = tuple(jnp.zeros_like(value) for value in D)
-    history_deposition = GR_direct_deposition
-    if spherical and static_parameters.current_deposition == "esirkepov":
-        from PyPIC3D.relativity.spherical_symmetry import shell_history_current
-        history_deposition = shell_history_current
     generators = []
     for metric in (old_metric, new_metric):
         source = zero
         pushed_u = common_particles.u
         if particles.active.size:
-            source = history_deposition(common_particles, species, zero, metric,
-                                         static_parameters, native_parameters)
+            if not spherical:
+                source = GR_direct_deposition(common_particles, species, zero, metric,
+                                              static_parameters, native_parameters)
             push_D, push_B = add_external_fields(D, common_B, external)
             pushed, _ = hybrid_boris_geodesic_push(
                 common_particles, species, push_D, push_B, metric,
