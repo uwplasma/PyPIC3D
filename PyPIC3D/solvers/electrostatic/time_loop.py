@@ -1,4 +1,4 @@
-from PyPIC3D.collisions import apply_collisions
+from PyPIC3D.collisions.collisions import apply_collisions
 from PyPIC3D.particles.particle_tile_communication import (
     refresh_tiled_particle_tiles,
     update_tiled_particle_positions,

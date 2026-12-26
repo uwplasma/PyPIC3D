@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import jax
 import jax.numpy as jnp
 
-from PyPIC3D.collisions import apply_collisions, load_collisions_from_toml
+from PyPIC3D.collisions.collisions import apply_collisions, load_collisions_from_toml
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
 
 jax.config.update("jax_enable_x64", True)
