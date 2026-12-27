@@ -7,9 +7,9 @@ from itertools import product
 import jax
 import jax.numpy as jnp
 
-from demos.dynamical_relativity.spherically_symmetric_charge_collapse.initial_data import solve_electric_field
 from tests.kernel_fixtures import empty_tiled_vector
 from tests.support.spherical_fixtures import spherical_state
+from demos.dynamical_relativity.spherically_symmetric_charge_collapse.initial_data import solve_electric_field
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current
 from PyPIC3D.deposition.rho import compute_rho
 from PyPIC3D.diagnostics.static_metric import (

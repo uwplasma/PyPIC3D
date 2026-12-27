@@ -1,5 +1,14 @@
 """Shared single-ray BSSN and particle grid for spherical Cartoon tests."""
 
+import unittest
+
+try:
+    import JAX_BSSN
+except ModuleNotFoundError as error:
+    if error.name == "JAX_BSSN":
+        raise unittest.SkipTest("Optional JAX_BSSN dependency is not installed") from error
+    raise
+
 from tests.kernel_fixtures import kernel_parameters
 from PyPIC3D.relativity.bssn_parameters import build_bssn_parameters
 
