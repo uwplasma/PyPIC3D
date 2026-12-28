@@ -83,12 +83,13 @@ def reconstruct_field(field, x, y, z, dx, asymptotic=0.):
     """Rotate independent radial/tangential profiles onto Cartesian support."""
     x, y, z = jnp.broadcast_arrays(x, y, z)
     radius = jnp.sqrt(x*x + y*y + z*z)
-    safe_x = jnp.where(radius > 0., x, 1.)
-    rotation = transformation_matrix(safe_x, y, z)
     profile = field[..., 4:, 0, 0]
     rank = field.ndim - 3
     if rank == 0:
         return sample_profile(profile, radius, dx, asymptotic=asymptotic)
+
+    safe_x = jnp.where(radius > 0., x, 1.)
+    rotation = transformation_matrix(safe_x, y, z)
     if rank == 1:
         radial = sample_profile(profile[0], radius, dx, parity=-1.)
         return rotation[:, 0] * radial

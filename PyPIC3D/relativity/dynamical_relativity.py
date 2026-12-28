@@ -1,11 +1,9 @@
 """BSSN geometry exchange and time levels for the dynamical PIC solver."""
 
-import jax
 import jax.numpy as jnp
 
 from JAX_BSSN.bssn.geometry import W_FLOOR_VALUE
 from JAX_BSSN.evolution.time_evolve import enforce_algebraic_constraints
-from PyPIC3D.boundary_conditions.grid_and_stencil import BC_ABSORBING, BC_CONSTANT, BC_PERIODIC
 from PyPIC3D.boundary_conditions.staggered import refresh_fields
 from PyPIC3D.deposition.GR_direct_deposition import GR_direct_deposition
 from PyPIC3D.deposition.Esirkepov import Esirkepov_current

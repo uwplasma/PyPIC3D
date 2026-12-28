@@ -20,7 +20,6 @@ from PyPIC3D.utilities.simulation_helpers import (
     convert_to_jax_compatible,
     courant_condition,
     dark_photon_courant_condition,
-    make_dir,
     particle_sanity_check,
     print_stats,
 )
