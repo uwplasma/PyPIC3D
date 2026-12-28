@@ -42,6 +42,10 @@ Initialization Options
 - Update controls: ``update_x``, ``update_y``, and ``update_z``. A false flag
   freezes both the position and velocity component and suppresses that
   species' current contribution in the same direction.
+  In spherical Cartoon mode, only ``update_x`` is allowed. It defaults to true.
+  Setting it to false freezes the shell radius and all three momentum components.
+  The shell still contributes charge but carries no transport current.
+  Supplying ``update_y`` or ``update_z`` raises ``ValueError`` regardless of value.
 
 Without external arrays, positions are sampled uniformly within the species
 bounds and velocities are sampled from the configured thermal distributions.

@@ -16,6 +16,42 @@ from PyPIC3D.diagnostics.output_adapters import build_field_output_map
 
 
 class SphericalCouplingTests(unittest.TestCase):
+    def test_frozen_shell_keeps_momentum_and_charge_without_current(self):
+        from PyPIC3D.deposition.rho import compute_rho
+        from PyPIC3D.particles.particle_initialization import load_particles_from_toml
+
+        static, dynamic = spherical_state()
+        block = dict(charge=.25, mass=1., weight=1., N_particles=1, temperature=0.,
+                     initial_vx=.12, initial_vy=.03, initial_vz=-.04)
+        config = {"particle1": dict(block, name="fixed", initial_x=.55, update_x=False),
+                  "particle2": dict(block, name="mobile", initial_x=1.75)}
+        particles, species, *_ = load_particles_from_toml(config, static, dynamic)
+        zero = empty_tiled_vector(static, dynamic)
+        D = (zero[0] + .1, zero[1], zero[2])
+        initial = (D, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
+        fixed = (0, 0, 0, 0, 0)
+        mobile = (0, 0, 0, 1, 0)
+
+        for method in ("GR_direct", "esirkepov"):
+            params = static._replace(current_deposition=method, metric_backreaction=False)
+            p, fields, d = initialize_dynamical_relativity(particles, species, initial, params, dynamic)
+            assert jnp.array_equal(p.u[fixed], particles.u[fixed])
+            assert p.u[mobile][0] != particles.u[mobile][0]
+            after, fields, _ = time_loop_dynamical_relativity(p, species, fields, params, d)
+            assert after.active[fixed]
+            assert jnp.array_equal(after.x[fixed], particles.x[fixed])
+            assert jnp.array_equal(after.u[fixed], particles.u[fixed])
+            assert after.x[mobile][0] != particles.x[mobile][0]
+
+            # The two shell stencils lie in opposite halves of the radial grid.
+            rho = compute_rho(after, species, zero[0], params, d)
+            g = params.guard_cells
+            mid = g + params.tile_shape[0] // 2
+            assert jnp.max(rho[0, 0, 0, g:mid, g, g]) > 0.
+            jr = fields[2][0][0, 0, 0, :, g, g]
+            assert jnp.allclose(jr[g:mid], 0., rtol=0., atol=1.e-14)
+            assert jnp.max(jnp.abs(jr[mid:-g])) > 0.
+
     def test_radial_displacement_is_stationary_without_current(self):
         from PyPIC3D.relativity.spherical_symmetry import compact_field
 

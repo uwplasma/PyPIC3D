@@ -172,6 +172,26 @@ class SphericalSymmetryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shell weight"):
             load_particles_from_toml(config, static, dynamic)
 
+    def test_shell_update_flags(self):
+        from PyPIC3D.particles.particle_initialization import load_particles_from_toml
+
+        static, dynamic = spherical_state()
+        block = dict(name="shells", charge=1., mass=1., N_particles=2, temperature=0., weight=.25)
+        config = {"particle1": block, "particle2": dict(block, update_x=True),
+                  "particle3": dict(block, update_x=False)}
+        _, species, *_ = load_particles_from_toml(config, static, dynamic)
+        assert jnp.array_equal(species.update_x, jnp.array([[True]*3, [True]*3, [False]*3]))
+
+        for key in ("update_y", "update_z"):
+            for value in (True, False):
+                config = {"particle1": dict(block, update_x=value, **{key: value})}
+                with self.assertRaisesRegex(ValueError, key):
+                    load_particles_from_toml(config, static, dynamic)
+
+        config = {"particle1": dict(block, update_x=False, update_y=True, update_z=False)}
+        _, species, *_ = load_particles_from_toml(config, static._replace(cartoon=None), dynamic)
+        assert jnp.array_equal(species.update_x, jnp.array([[False, True, False]]))
+
     def test_startup_plasma_averages_stop_at_last_active_shell(self):
         from PyPIC3D.relativity.spherical_symmetry import compact_field
 

@@ -26,6 +26,17 @@ def read_value(param, key, config, default_value):
     return default_value
 
 
+def particle_update_mask(block, spherical):
+    if spherical:
+        for key in ("update_y", "update_z"):
+            if key in block:
+                raise ValueError(f"{block['name']}: {key} is not supported in spherical Cartoon mode; use update_x only")
+        # A radial shell moves or freezes as a whole, including its transverse momentum.
+        return (block.get("update_x", True),) * 3
+
+    return tuple(block.get("update_" + axis, True) for axis in "xyz")
+
+
 def load_initial_positions(param, config, key, default, N_particles, ds, ns, key1):
     if param in config[key]:
         if isinstance(config[key][param], str):
@@ -254,6 +265,7 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
         i += 3
 
         particle_name = config[toml_key]["name"]
+        update_mask = particle_update_mask(config[toml_key], spherical)
         if not spherical:
             print(f"\nInitializing particle species: {particle_name}")
         charge = config[toml_key]["charge"]
@@ -369,11 +381,6 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
             weight = (n / N_per_cell) * (dx * dy * dz)
             # convert number density to weight based on the number of particles per cell and cell volume
 
-        update_x = read_value("update_x", toml_key, config, True)
-        update_y = read_value("update_y", toml_key, config, True)
-        update_z = read_value("update_z", toml_key, config, True)
-        # use one directional mask for both position and velocity updates
-
         x_array = jnp.stack((x, y, z), axis=-1)
         u_array = jnp.stack((vx, vy, vz), axis=-1)
         active_mask = jnp.ones((N_particles,), dtype=bool)
@@ -390,7 +397,7 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
             "x_bc": x_bc,
             "y_bc": y_bc,
             "z_bc": z_bc,
-            "update_x": (update_x, update_y, update_z),
+            "update_x": update_mask,
         }
         species_arrays.append((x_array, u_array, active_mask))
         species_metadata.append(metadata)
