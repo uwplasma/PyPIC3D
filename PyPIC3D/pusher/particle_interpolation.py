@@ -43,7 +43,7 @@ def gather_shape_orders(location, static_parameters):
     retains full order so opposite transverse half-faces cancel on the ray.
     """
     shape_order = static_parameters.shape_factor
-    if static_parameters.current_deposition != "esirkepov" or static_parameters.solver == "dynamic_metric_spherical_sym":
+    if static_parameters.current_deposition != "esirkepov" or static_parameters.cartoon == "spherical":
         return shape_order
     return galerkin_ordering(location, shape_order)
 

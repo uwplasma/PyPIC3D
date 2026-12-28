@@ -164,7 +164,7 @@ def hybrid_boris_geodesic_push(
     metric_name = static_parameters.metric
     ntx, nty, ntz = particles.active.shape[:3]
     active_axes = particle_active_axes((ntx, nty, ntz), static_parameters.tile_shape)
-    if static_parameters.solver == "dynamic_metric_spherical_sym":
+    if static_parameters.cartoon == "spherical":
         # Cartoon fills transverse ghost cells for forces and off-axis midpoints.
         active_axes = (True, True, True)
     inactive_axis_indices = (g, g, g)

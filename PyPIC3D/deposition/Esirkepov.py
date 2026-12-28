@@ -146,7 +146,7 @@ def _deposit_esirkepov_tiles(
                 tile_axis_grids, active_axes, local_shape,
                 current, static.shape_factor,
                 dynamic.dx, dynamic.dy, dynamic.dz, dynamic.dt,
-                radial_origin=guard if static.solver == "dynamic_metric_spherical_sym" else None,
+                radial_origin=guard if static.cartoon == "spherical" else None,
             )
 
         return loop_particle_batches(deposit_batch, templates, n_active, batch_size, particle_capacity, TILE_AXES)

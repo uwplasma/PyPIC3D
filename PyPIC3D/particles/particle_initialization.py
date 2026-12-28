@@ -233,7 +233,7 @@ def load_particles_from_toml(config, static_parameters, dynamic_parameters):
     kb = dynamic_parameters.kb
     # get the simulation domain dimensions, grid sizes, spatial resolution, and thermal scalar values
     (x_min, x_max), (y_min, y_max), (z_min, z_max) = grid_domain_bounds(dynamic_parameters)
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     if spherical:
         # Sample shell representatives on the positive reference ray. The
         # first C node lies half a cell above the physical reflecting origin.

@@ -92,7 +92,7 @@ def initialize_punctures(state, static, dynamic, punctures=None, *, metric=None)
     from JAX_BSSN.utilities import identify_punctures
 
     validate_puncture_setup(static, dynamic)
-    if static.solver == "dynamic_metric_spherical_sym":
+    if static.cartoon == "spherical":
         if punctures is None:
             zero = jnp.zeros(1, dtype=state.lapse.dtype)
             punctures = Punctures(zero, jnp.zeros((1, 3), zero.dtype), jnp.zeros(1, bool))
@@ -123,7 +123,7 @@ def discover_punctures(punctures, state, static, dynamic, *, metric=None):
     regions remain eligible for discovery. Disappearing and coalescing regions
     retain their slots.
     """
-    if static.solver == "dynamic_metric_spherical_sym":
+    if static.cartoon == "spherical":
         from JAX_BSSN.evolution.derivatives import divergence_3d
 
         # Sample the first physical C node. The compact BSSN ray alone lacks
@@ -221,7 +221,7 @@ def capture_particles(particles, species, static, dynamic, punctures):
     the updated signed charges, and owner indices (-1 for retained particles).
     The caller retains the original activity for the final endpoint deposit.
     """
-    spherical = static.solver == "dynamic_metric_spherical_sym"
+    spherical = static.cartoon == "spherical"
     radial_origin = static.guard_cells if spherical else None
     valid = punctures.active & jnp.all(jnp.isfinite(punctures.position), axis=-1)
     position = jnp.where(particles.active[..., None], particles.x, 0.)

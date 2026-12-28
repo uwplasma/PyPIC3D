@@ -47,7 +47,7 @@ def spherical_star_grid(nr):
     """Single radial tile with four guards and 100 M outer coordinate radius."""
     dx = 100. / nr
     static = build_static_parameters(dict(
-        name=DIRECTORY.name, output_dir=str(DIRECTORY), solver="dynamic_metric_spherical_sym",
+        name=DIRECTORY.name, output_dir=str(DIRECTORY), solver="dynamic_metric", cartoon="spherical",
         metric="numerical", particle_pusher="hybrid_boris_geodesic",
         current_deposition="esirkepov",
         shape_factor=2, guard_cells=4, tile_shape=(nr, 1, 1), Nx=nr, Ny=1, Nz=1,

@@ -35,7 +35,9 @@ class SphericalCouplingTests(unittest.TestCase):
         species = SpeciesConfig(jnp.array((0.,)), jnp.array((1.,)), jnp.array((1.,)), jnp.ones((1, 3), bool))
         fields = (D, zero, zero, zero[0], zero[0], (zero, zero), None, None, jnp.array(False))
         p, fields, dynamic = initialize_dynamical_relativity(p, species, fields, static, dynamic)
-        assert jnp.allclose(fields[7][0][0][0, 0, 0, 4:-4, 4, 4], profile, rtol=0., atol=1.e-12)
+        # The spherical update starts from D at t=0 and leaves its unused prior history zero.
+        assert jnp.allclose(fields[0][0][0, 0, 0, 4:-4, 4, 4], profile, rtol=0., atol=1.e-12)
+        assert all(jnp.all(component == 0.) for component in fields[7][0])
 
         step = jax.jit(lambda p, f, d: time_loop_dynamical_relativity(
             p, species, f, static, d, return_diagnostics=True))
@@ -259,14 +261,15 @@ class SphericalCouplingTests(unittest.TestCase):
     def test_configuration_selects_shared_loop_and_cartoon_storage(self):
         from PyPIC3D.initialization import initialize_simulation
         with tempfile.TemporaryDirectory() as directory:
-            config = {"simulation_parameters": {
-                "solver": "dynamic_metric_spherical_sym", "output_dir": directory,
+            config = {"metric": {"cartoon": "spherical"}, "simulation_parameters": {
+                "solver": "dynamic_metric", "output_dir": directory,
                 "particle_x_bc": "absorbing", "lapse_deleting": True, "max_punctures": 8,
                 "Nx": 24, "x_wind": 2.4, "Nt": 1, "dt": .01}}
             loop, particles, fields, static, dynamic, _, plasma, _ = initialize_simulation(config)
             assert plasma == {}
             assert loop is time_loop_dynamical_relativity
-            assert static.solver == "dynamic_metric_spherical_sym"
+            assert static.solver == "dynamic_metric"
+            assert static.cartoon == "spherical"
             assert static.current_deposition == "esirkepov"
             from PyPIC3D.utilities.parameters import static_parameters_for_output
             assert static.max_punctures == static_parameters_for_output(static)["max_punctures"] == 1
@@ -280,9 +283,9 @@ class SphericalCouplingTests(unittest.TestCase):
         from PyPIC3D.initialization import initialize_simulation
 
         with tempfile.TemporaryDirectory() as directory:
-            params = dict(solver="dynamic_metric_spherical_sym", output_dir=directory, Nx=24, Nt=1, dt=.01)
+            params = dict(solver="dynamic_metric", output_dir=directory, Nx=24, Nt=1, dt=.01)
             for key in ("x_wind", "x_max"):
-                config = {"simulation_parameters": params, "dynamic_parameters": {key: 2.4}}
+                config = {"metric": {"cartoon": "spherical"}, "simulation_parameters": params, "dynamic_parameters": {key: 2.4}}
                 _, _, _, static, dynamic, *_ = initialize_simulation(config)
                 g = static.guard_cells
                 center = dynamic.grids.tiled_center_grid[0][0, 0, 0]
@@ -298,19 +301,20 @@ class SphericalCouplingTests(unittest.TestCase):
         from PyPIC3D.initialization import initialize_simulation
 
         with tempfile.TemporaryDirectory() as directory:
-            params = dict(solver="dynamic_metric_spherical_sym", output_dir=directory,
+            params = dict(solver="dynamic_metric", output_dir=directory,
                           particle_x_bc="absorbing", Nx=24, x_wind=2.4, Nt=1, dt=.01, lapse_deleting=False)
-            _, _, _, static, *_ = initialize_simulation({"simulation_parameters": params.copy()})
+            config = {"metric": {"cartoon": "spherical"}, "simulation_parameters": params}
+            _, _, _, static, *_ = initialize_simulation(config)
             assert static.current_deposition == "GR_direct"
             for method, expected in (("GR_direct_deposition", "GR_direct"), ("esirkepov", "esirkepov")):
                 params.update(current_calculation=method)
-                _, _, _, static, *_ = initialize_simulation({"simulation_parameters": params.copy()})
+                _, _, _, static, *_ = initialize_simulation(config)
                 assert static.current_deposition == expected
             for invalid in (dict(current_calculation="cartoon_esirkepov"),
                             dict(current_calculation="GR_direct_deposition", lapse_deleting=True),
                             dict(filter_j="digital")):
                 with self.assertRaises(ValueError):
-                    initialize_simulation({"simulation_parameters": {**params, **invalid}})
+                    initialize_simulation({**config, "simulation_parameters": {**params, **invalid}})
 
     def test_shell_endpoints_with_and_without_diagnostics(self):
         from unittest.mock import patch
@@ -359,8 +363,8 @@ class SphericalCouplingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             jnp.save(f"{directory}/x.npy", jnp.array([-.35, .3]))
             jnp.save(f"{directory}/y.npy", jnp.array([0., .4]))
-            config = {"simulation_parameters": dict(
-                solver="dynamic_metric_spherical_sym", output_dir=directory,
+            config = {"metric": {"cartoon": "spherical"}, "simulation_parameters": dict(
+                solver="dynamic_metric", output_dir=directory,
                 Nx=24, x_wind=2.4, Nt=1, dt=.01, lapse_deleting=False),
                 "particle1": dict(name="dust", N_particles=2, charge=.5, mass=1., weight=.25,
                                   temperature=0., initial_vx=.2, initial_x=f"{directory}/x.npy",
@@ -423,8 +427,8 @@ class SphericalCouplingTests(unittest.TestCase):
             return p._replace(x=x, u=u), species, names, metadata
 
         with tempfile.TemporaryDirectory() as directory:
-            config = {"simulation_parameters": dict(
-                solver="dynamic_metric_spherical_sym", output_dir=directory,
+            config = {"metric": {"cartoon": "spherical"}, "simulation_parameters": dict(
+                solver="dynamic_metric", output_dir=directory,
                 Nx=24, x_wind=2.4, Nt=1, dt=.01, particle_x_bc="absorbing", lapse_deleting=True),
                 "particle1": dict(name="dust", N_particles=4, charge=.5, mass=1.,
                                   weight=.25, x_bc="absorbing", temperature=0., initial_vx=2.),
@@ -455,11 +459,12 @@ class SphericalCouplingTests(unittest.TestCase):
         from PyPIC3D.__main__ import run_PyPIC3D
         from PyPIC3D.utilities.toml_helpers import static_parameters_for_output
         with tempfile.TemporaryDirectory() as folder, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-            result = run_PyPIC3D({"simulation_parameters": dict(
-                solver="dynamic_metric_spherical_sym", output_dir=folder,
+            result = run_PyPIC3D({"metric": {"cartoon": "spherical"}, "simulation_parameters": dict(
+                solver="dynamic_metric", output_dir=folder,
                 current_calculation="esirkepov", Nx=24, x_wind=2.4, Nt=1, dt=.01)})
             static = result[0]
-            assert static_parameters_for_output(static)["solver"] == "dynamic_metric_spherical_sym"
+            assert static_parameters_for_output(static)["solver"] == "dynamic_metric"
+            assert static_parameters_for_output(static)["cartoon"] == "spherical"
             for name in ("continuity_max", "yee_charge_error_max"):
                 assert not (Path(folder)/"data"/(name+".txt")).exists()
             for name in ("shell_charge_error_max",
@@ -475,7 +480,7 @@ class SphericalCouplingTests(unittest.TestCase):
         from PyPIC3D.relativity.bssn_parameters import load_bssn_parameters_from_toml
         static, dynamic = spherical_state()
         with tempfile.TemporaryDirectory() as folder:
-            entries = {}
+            entries = {"cartoon": "spherical"}
             for name in ("conformal_factor", "conformal_metric", "lapse"):
                 path = Path(folder)/(name+".npy")
                 jnp.save(path, getattr(dynamic.bssn_parameters.state, name)[..., 4:, :, :])

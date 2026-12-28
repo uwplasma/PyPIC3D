@@ -7,7 +7,6 @@ from PyPIC3D.deposition.Esirkepov import Esirkepov_current
 from PyPIC3D.diagnostics.static_metric import step_diagnostics
 from PyPIC3D.particles.particle_tile_communication import refresh_tiled_particle_tiles
 from PyPIC3D.pusher.hybrid_boris_geodesic import hybrid_boris_geodesic_push
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
 from PyPIC3D.relativity.filtering import filter_gr_grid, validate_gr_filter
 from PyPIC3D.utilities.field_helpers import add_external_fields
 
@@ -93,8 +92,8 @@ def time_loop_static_metric(
     # including particles captured before the push.
     particles_n = particles
 
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
-    tracking_punctures = static_parameters.solver in DYNAMIC_METRIC_SOLVERS and static_parameters.lapse_deleting
+    spherical = static_parameters.cartoon == "spherical"
+    tracking_punctures = static_parameters.solver == "dynamic_metric" and static_parameters.lapse_deleting
     escaped_charge = 0.
     max_cell_displacement = jnp.array(0.)
     if tracking_punctures:
@@ -256,7 +255,7 @@ def time_loop_static_metric(
         D_n, B_n, metric)
     # compute the covariant electric field from the updated displacement and magnetic fields
     H_n = compute_covariant_H(
-        D_n, B_n, metric, solver=static_parameters.solver)
+        D_n, B_n, metric, cartoon=static_parameters.cartoon)
     # compute the covariant magnetic field from the updated displacement and magnetic fields
 
     B_n_plushalf = update_B(E_n, B_n_minushalf, metric, static_parameters, dynamic_parameters, dynamic_parameters.dt, absorber=b_absorber)
@@ -269,7 +268,7 @@ def time_loop_static_metric(
     # update the densitized displacement field using the updated magnetic field and current
 
     H_n_plushalf = compute_covariant_H(
-        D_n_plushalf, B_n_plushalf, metric, solver=static_parameters.solver)
+        D_n_plushalf, B_n_plushalf, metric, cartoon=static_parameters.cartoon)
     # compute the covariant magnetic field from the updated displacement and magnetic fields
 
     D_n_plusone = update_D(D_n, H_n_plushalf, J_n_plushalf, metric, static_parameters, dynamic_parameters, dynamic_parameters.dt, absorber=d_absorber)

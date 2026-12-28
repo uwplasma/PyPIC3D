@@ -27,7 +27,7 @@ def compute_rho(
         static_parameters,
         dynamic_parameters,
 ):
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     dx, dy, dz = dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz
     shape_factor = static_parameters.shape_factor
     # unpack grid and tile parameters

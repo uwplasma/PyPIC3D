@@ -4,9 +4,7 @@ import jax
 import jax.numpy as jnp
 
 
-CARTOON_SOLVERS = ("dynamic_metric_spherical_sym",)
-DYNAMIC_METRIC_SOLVERS = ("dynamic_metric",) + CARTOON_SOLVERS
-GR_METRIC_SOLVERS = ("static_metric",) + DYNAMIC_METRIC_SOLVERS
+GR_METRIC_SOLVERS = ("static_metric", "dynamic_metric")
 
 
 D_FIELD_LOCATIONS = (("V", "C", "C"), ("C", "V", "C"), ("C", "C", "V"))

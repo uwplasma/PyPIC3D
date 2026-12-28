@@ -1,4 +1,4 @@
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS, GR_METRIC_SOLVERS
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 import os
 import math
 from numbers import Integral
@@ -105,7 +105,7 @@ def validate_field_solver(solver):
     Keep the active field-solver names explicit so stale configs do not silently
     fall through to a different numerical update.
     """
-    supported_solvers = ("electrodynamic_yee", "electrostatic", "static_metric", *DYNAMIC_METRIC_SOLVERS, "dark_matter_yee")
+    supported_solvers = ("electrodynamic_yee", "electrostatic", "static_metric", "dynamic_metric", "dark_matter_yee")
     if solver not in supported_solvers:
         raise ValueError(
             f"Unsupported solver: {solver}. Use one of {supported_solvers}."
@@ -488,8 +488,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     validate_field_solver(solver)
     electrostatic = solver == "electrostatic"
     static_metric = solver == "static_metric"
-    dynamic_metric = solver in DYNAMIC_METRIC_SOLVERS
-    spherical = solver == "dynamic_metric_spherical_sym"
+    dynamic_metric = solver == "dynamic_metric"
     gr_metric = static_metric or dynamic_metric
     dark_matter = solver == "dark_matter_yee"
     distributed = jax.process_count() > 1
@@ -497,6 +496,13 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         raise ValueError("Multiprocess initialization currently supports solver='dynamic_metric'")
     if "metric" in config and not dynamic_metric:
         raise ValueError("[metric] initialization requires solver='dynamic_metric'")
+    # The radial grid is fixed before the BSSN initial data can be loaded.
+    metric_config = config.get("metric", {})
+    if not isinstance(metric_config, dict):
+        raise ValueError("[metric] must be a TOML table")
+    static_config["cartoon"] = metric_config.get("cartoon")
+    spherical = static_config["cartoon"] == "spherical"
+
     if static_metric:
         # Matched GR filtering constrains the metric and every field and particle
         # boundary, so it is opt-in rather than the inherited Yee default. The

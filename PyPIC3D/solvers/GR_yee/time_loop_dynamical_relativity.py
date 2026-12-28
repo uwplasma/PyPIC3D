@@ -63,7 +63,7 @@ def time_loop_dynamical_relativity(
         if punctures is None:
             raise ValueError("Initialize dynamical lapse deletion before evolving punctures")
     evolution_parameters = static_parameters.bssn_evolution_parameters
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     shell_method = spherical and static_parameters.current_deposition == "esirkepov"
     tiled = bssn.state.conformal_factor.ndim == 6
     if tiled:

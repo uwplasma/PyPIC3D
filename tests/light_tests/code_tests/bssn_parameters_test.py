@@ -76,11 +76,24 @@ class BSSNParametersTest(unittest.TestCase):
                 updated, _ = build_bssn_parameters(static, dynamic, evolution_parameters={"gauge": gauge})
                 self.assertEqual(updated.bssn_evolution_parameters.gauge, gauge)
 
+    def test_cartoon_only_preserves_flat_initial_data(self):
+        from PyPIC3D.relativity.bssn_parameters import load_bssn_parameters_from_toml
+        from tests.support.spherical_fixtures import spherical_state
+
+        static, dynamic = spherical_state()
+        config = {"metric": {"cartoon": "spherical"}}
+        _, bssn = load_bssn_parameters_from_toml(config, static, dynamic)
+        state = bssn.state
+        assert jnp.all(state.lapse == 1.)
+        assert jnp.all(state.conformal_factor == 1.)
+        assert jnp.all(state.conformal_metric == jnp.eye(3)[:, :, None, None, None])
+
     def test_flat_defaults_and_dynamic_controls(self):
         # test that the default BSSN parameters are initialized 
         # correctly and that the dynamic controls are applied properly
 
         static, dynamic, *_ = runtime()
+        assert static.cartoon is None
         parameters = dynamic.bssn_parameters
         # build a dummy set of JAX BSSN parameters to test the default values and shapes
         
@@ -326,6 +339,8 @@ assert not any(name.startswith("JAX_BSSN") for name in sys.modules)
         cases = (
             ({"particle_pusher": "boris"}, {}, "hybrid_boris_geodesic"),
             ({"C": 2.}, {}, "C=1"),
+            ({}, {"metric": {"cartoon": "unknown"}}, "cartoon"),
+            ({"solver": "static_metric"}, {"metric": {"cartoon": "spherical"}}, "requires solver='dynamic_metric'"),
             ({}, {"previous_field1": {"type": 0}}, "common-time D/B"),
             ({}, {"field1": {"type": 6}}, "seeds current"),
         )

@@ -1,4 +1,4 @@
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS, GR_METRIC_SOLVERS, CARTOON_SOLVERS
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 # Christopher Woolford July 2024
 # 3D PIC code in Python using the JAX library
 
@@ -58,8 +58,8 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
     Nt = static_parameters.Nt
     output_dir = static_parameters.output_dir
     static_metric = static_parameters.solver == "static_metric"
-    dynamic_metric = static_parameters.solver in DYNAMIC_METRIC_SOLVERS
-    cartoon = static_parameters.solver in CARTOON_SOLVERS
+    dynamic_metric = static_parameters.solver == "dynamic_metric"
+    cartoon = static_parameters.cartoon == "spherical"
     gr_metric = static_metric or dynamic_metric
     work_energy_theorem = dynamic_metric and static_parameters.gr_work_energy_theorem
 

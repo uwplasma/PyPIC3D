@@ -1,7 +1,5 @@
 """Simulation snapshots, scalar diagnostics, and output writer lifetime."""
 
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
-
 from contextlib import contextmanager
 import os
 
@@ -62,13 +60,13 @@ def write_work_energy_tracker(tracker, output_dir):
 def write_scalar_diagnostics(particles, species, fields, static, dynamic, step, initial_energy):
     """Write the active solver's scalar diagnostics at the driver's output cadence."""
     output_dir = static.output_dir
-    if static.solver in DYNAMIC_METRIC_SOLVERS:
+    if static.solver == "dynamic_metric":
         from PyPIC3D.diagnostics.static_metric import bssn_constraint_norms
 
         norms = bssn_constraint_norms(particles, species, fields, static, dynamic)
         for name, value in norms.items():
             write_data(f"{output_dir}/data/{name}.txt", dynamic.bssn_parameters.time, value)
-        if static.solver == "dynamic_metric_spherical_sym":
+        if static.cartoon == "spherical":
             from PyPIC3D.diagnostics.static_metric import electromagnetic_constraints
             gauss, divB = electromagnetic_constraints(particles, species, fields, static, dynamic)
             g = static.guard_cells
@@ -161,7 +159,7 @@ def write_simulation_output(particles, species_config, fields, static_parameters
     """Submit particle and field snapshots without gathering global arrays."""
     field_writer, particle_writer = writers
     particle_species_names = plotting_parameters.get("particle_species_names")
-    dynamic_metric = static_parameters.solver in DYNAMIC_METRIC_SOLVERS
+    dynamic_metric = static_parameters.solver == "dynamic_metric"
     gr_metric = dynamic_metric or static_parameters.solver == "static_metric"
 
     if plotting_parameters["plot_openpmd_particles"]:

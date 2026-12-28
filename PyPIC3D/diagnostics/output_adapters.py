@@ -1,5 +1,3 @@
-
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
 from typing import NamedTuple
 
 import jax
@@ -166,7 +164,7 @@ def build_field_output_map(
     and punctures.
     """
 
-    dynamic_metric = getattr(static_parameters, "solver", None) in DYNAMIC_METRIC_SOLVERS
+    dynamic_metric = getattr(static_parameters, "solver", None) == "dynamic_metric"
     if getattr(static_parameters, "solver", None) == "static_metric":
         fields = physical_fields(fields)
     E, B, J, rho, *_rest = fields
@@ -183,7 +181,7 @@ def build_field_output_map(
 
         state = dynamic_parameters.bssn_parameters.state
         transfer = crop_bssn_halos if state.conformal_factor.ndim == 6 else bssn_to_tiles
-        if static_parameters.solver == "dynamic_metric_spherical_sym":
+        if static_parameters.cartoon == "spherical":
             from PyPIC3D.relativity.spherical_symmetry import reconstruct_field
             axes = tuple(axis[0, 0, 0] for axis in dynamic_parameters.grids.tiled_center_grid)
             x, y, z = axes[0][:, None, None], axes[1][None, :, None], axes[2][None, None, :]

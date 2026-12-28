@@ -3,7 +3,6 @@
 from typing import NamedTuple
 import jax
 import jax.numpy as jnp
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
 from PyPIC3D.utilities.grids import grid_domain_bounds
 from PyPIC3D.boundary_conditions.grid_and_stencil import BC_ABSORBING, BC_CONDUCTING
 
@@ -23,7 +22,7 @@ def total_charge_density(particles, species, template, static, dynamic):
     from PyPIC3D.deposition.rho import compute_rho
 
     charge = compute_rho(particles, species, template, static, dynamic)
-    if static.solver in DYNAMIC_METRIC_SOLVERS and static.lapse_deleting:
+    if static.solver == "dynamic_metric" and static.lapse_deleting:
         from PyPIC3D.relativity.punctures import puncture_charge_density
         charge += puncture_charge_density(dynamic.bssn_parameters.punctures, template, static, dynamic)
     return charge
@@ -41,8 +40,8 @@ def spherical_gauss_residual(D_r, rho_q, dr):
 def electromagnetic_constraints(particles, species, fields, static, dynamic):
     """Densitized Gauss residuals, with charge on C and magnetic divergence on V."""
     charge = total_charge_density(particles, species, fields[3], static, dynamic)
-    magnetic = fields[7][2] if static.solver in DYNAMIC_METRIC_SOLVERS else fields[1]
-    if static.solver == "dynamic_metric_spherical_sym":
+    magnetic = fields[7][2] if static.solver == "dynamic_metric" else fields[1]
+    if static.cartoon == "spherical":
         g = static.guard_cells
         ray = (0, 0, 0, slice(g, -g), g, g)
         residual = spherical_gauss_residual(fields[0][0][ray], charge[ray], dynamic.dx)
@@ -94,7 +93,7 @@ def bssn_constraint_norms(particles, species, fields, static, dynamic, *, source
         from PyPIC3D.relativity.dynamical_relativity import bssn_tile_layout
         return tiled_constraint_norms(bssn.state, static.bssn_evolution_parameters,
                                       bssn_tile_layout(static), rho=rho, momentum=momentum)
-    if static.solver == "dynamic_metric_spherical_sym":
+    if static.cartoon == "spherical":
         from PyPIC3D.relativity.spherical_symmetry import reconstruct_sources
         params = static.bssn_evolution_parameters
         support, (rho, momentum) = reconstruct_sources(bssn.state, params, rho, momentum)
@@ -156,7 +155,7 @@ def step_diagnostics(old, new, current, species, static, dynamic):
     from PyPIC3D.deposition.rho import compute_rho
     g = static.guard_cells
     lower, upper = grid_domain_bounds(dynamic)[0]
-    spherical = static.solver == "dynamic_metric_spherical_sym"
+    spherical = static.cartoon == "spherical"
     active = new.active
     if spherical:
         from PyPIC3D.relativity.spherical_symmetry import finite_shells

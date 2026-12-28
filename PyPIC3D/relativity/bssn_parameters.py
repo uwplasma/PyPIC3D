@@ -48,14 +48,21 @@ def load_bssn_parameters_from_toml(config, static_parameters, dynamic_parameters
     The conformal factor is W, so physical gamma_ij = gamma_tilde_ij / W**2.
     No state projection, field densitization, or leapfrog seeding occurs here.
 
-    Without ``[metric]``, retain the legacy flat default, ``[bssn_parameters]``
-    table, and Python override behavior.
+    With no ``[metric]`` table or only a ``cartoon`` key, preserve the flat
+    default, ``[bssn_parameters]`` table, and Python overrides.
 
     Returns ``(static_parameters, bssn)``: the evolution controls are run
     constants that JAX_BSSN reads concretely, so they ride on the static
     parameters rather than through jit as traced leaves.
     """
-    if "metric" not in config:
+    metric_config = config.get("metric", {})
+    if not isinstance(metric_config, dict):
+        raise ValueError("[metric] must be a TOML table")
+    if metric_config.get("cartoon", static_parameters.cartoon) != static_parameters.cartoon:
+        raise ValueError("[metric] cartoon must match the initialized grid")
+
+    # Geometry alone does not supply initial data or override a Python state.
+    if "metric" not in config or metric_config.keys() == {"cartoon"}:
         legacy = dict(config.get("bssn_parameters", {}))
         time = legacy.pop("time", 0.0)
         return build_bssn_parameters(
@@ -67,9 +74,6 @@ def load_bssn_parameters_from_toml(config, static_parameters, dynamic_parameters
     if "bssn_parameters" in config or state is not None or evolution_parameters is not None:
         raise ValueError("[metric] cannot be combined with [bssn_parameters], bssn_state, "
                          "or bssn_evolution_parameters; use one initialization source")
-    metric_config = config["metric"]
-    if not isinstance(metric_config, dict):
-        raise ValueError("[metric] must be a TOML table")
 
     state_names = BSSNVariables._fields
     boundary_names = BSSN_FACE_NAMES
@@ -78,7 +82,7 @@ def load_bssn_parameters_from_toml(config, static_parameters, dynamic_parameters
     forbidden = set(metric_config) & derived_names
     if forbidden:
         raise ValueError(f"[metric] {', '.join(sorted(forbidden))} are derived from the PIC grid and timestep")
-    allowed = set(state_names + boundary_names + numeric_names + ("gauge", "zero_shift"))
+    allowed = set(state_names + boundary_names + numeric_names + ("gauge", "zero_shift", "cartoon"))
     unknown = set(metric_config) - allowed
     if unknown:
         raise ValueError(f"Unknown [metric] keys: {', '.join(sorted(unknown))}")
@@ -140,7 +144,7 @@ def load_bssn_parameters_from_toml(config, static_parameters, dynamic_parameters
         static_parameters, dynamic_parameters,
         evolution_parameters=controls, time=time,
     )
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     values = []
     for name, template in zip(state_names, parameters.state):
         shape = template.shape[:-3] + (template.shape[-3] - 4, 1, 1) if spherical else template.shape
@@ -187,7 +191,7 @@ def build_bssn_parameters(static_parameters, dynamic_parameters, *, state=None,
     The default flat state is not a matter constraint solve.
     """
     tile_counts = dynamic_parameters.grids.tiled_center_grid[0].shape[:3]
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     shape = tuple(count * width + (bc == 1) for count, width, bc in zip(
         tile_counts, static_parameters.tile_shape, static_parameters.boundary_conditions))
     if spherical:

@@ -160,7 +160,7 @@ For ``static_metric``, a particle becomes inactive when the cubic Hermite
 interpolant of the native ``metric.center.lapse`` at its position falls below
 ``lapse_threshold``. Equality survives. This removes the particle source.
 
-For ``dynamic_metric`` and ``dynamic_metric_spherical_sym``, the threshold
+For both ``dynamic_metric`` geometries, the threshold
 controls puncture detection. Capture requires the same deposition anchor
 as an active puncture. The final trajectory deposits the particle's signed
 charge onto the puncture. This requires Esirkepov current, selected

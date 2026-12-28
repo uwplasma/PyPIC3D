@@ -9,7 +9,7 @@
 [simulation_parameters]
 name = "spherically_symmetric_charge_collapse"
 output_dir = "outputs"
-solver = "dynamic_metric_spherical_sym"
+solver = "dynamic_metric"
 metric = "numerical"
 metric_backreaction = true
 
@@ -50,6 +50,7 @@ dump_fields = true
 dump_particles = true
 
 [metric]
+cartoon = "spherical"
 conformal_metric = "initial_data/conformal_metric.npy"
 conformal_factor = "initial_data/conformal_factor.npy"
 lapse = "initial_data/lapse.npy"

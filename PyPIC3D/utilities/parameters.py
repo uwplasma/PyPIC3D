@@ -2,7 +2,7 @@ from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 import math
 import jax.numpy as jnp
 from numbers import Integral
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from PyPIC3D.boundary_conditions.ghost_cells import make_field_mesh
 
@@ -49,6 +49,7 @@ class StaticParameters(NamedTuple):
     gr_work_energy_theorem: bool = False
     gr_work_energy_reference: object = None
     metric_backreaction: bool = True
+    cartoon: Optional[str] = None
     lapse_deleting: bool = False
     lapse_threshold: float = 0.1
     max_punctures: int = 16
@@ -121,7 +122,12 @@ def build_static_parameters(static_config):
     max_punctures = static_config.get("max_punctures", 16)
     if isinstance(max_punctures, bool) or not isinstance(max_punctures, Integral) or max_punctures < 1:
         raise ValueError("max_punctures must be a positive integer")
-    if static_config.get("solver") == "dynamic_metric_spherical_sym":
+    cartoon = static_config.get("cartoon")
+    if cartoon not in (None, "spherical"):
+        raise ValueError("[metric] cartoon must be 'spherical' or omitted")
+    if cartoon == "spherical":
+        if static_config.get("solver") != "dynamic_metric":
+            raise ValueError("Spherical Cartoon requires solver='dynamic_metric'")
         max_punctures = 1
     if static_config.get("gr_work_energy_theorem", False) and static_config.get("solver") != "dynamic_metric":
         raise ValueError("GR work-energy theorem requires solver='dynamic_metric'")
@@ -207,6 +213,7 @@ def build_static_parameters(static_config):
         dark_mu=float(static_config.get("dark_mu", 0.0)),
         gr_work_energy_theorem=bool(static_config.get("gr_work_energy_theorem", False)),
         gr_work_energy_reference=None if energy_reference is None else float(energy_reference),
+        cartoon=cartoon,
         metric_backreaction=bool(static_config.get("metric_backreaction", True)),
         lapse_deleting=bool(static_config.get("lapse_deleting", False)),
         lapse_threshold=float(lapse_threshold),

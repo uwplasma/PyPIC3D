@@ -54,9 +54,9 @@ def compute_covariant_E(D_tiles, B_tiles, metric):
     return tuple(E_cov)
 
 
-def compute_covariant_H(D_tiles, B_tiles, metric, *, solver=None):
+def compute_covariant_H(D_tiles, B_tiles, metric, *, cartoon=None):
     """Compute H_i with the same metric transfer and opposite shift-cross sign."""
-    if solver == "dynamic_metric_spherical_sym":
+    if cartoon == "spherical":
         # B = 0 and the shift and D are radial, so beta cross D vanishes
         # even on the off-axis Yee sites used by the radial Ampère stencil.
         return tuple(jnp.zeros_like(component) for component in B_tiles)

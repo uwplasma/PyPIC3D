@@ -46,7 +46,7 @@ def GR_direct_deposition(
     by the staggered shell volumes and reconstructing Cartesian support.
     """
 
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     if spherical:
         from PyPIC3D.pusher.hybrid_boris_geodesic import coordinate_velocity
         from PyPIC3D.relativity.spherical_symmetry import (

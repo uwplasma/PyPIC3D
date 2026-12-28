@@ -103,7 +103,7 @@ def bssn_to_tiles(values, static_parameters, *, boundary_conditions=None, extra_
 
 def tiles_to_bssn(values, static_parameters):
     """Gather owned C samples into a global array, retaining tensor indices."""
-    if static_parameters.solver == "dynamic_metric_spherical_sym":
+    if static_parameters.cartoon == "spherical":
         from PyPIC3D.relativity.spherical_symmetry import compact_field
         g, nr = static_parameters.guard_cells, static_parameters.tile_shape[0]
         return compact_field(values[..., 0, 0, 0, g:g+nr, g, g])
@@ -122,7 +122,7 @@ def tiles_to_bssn(values, static_parameters):
 
 def build_bssn_metric(state, static_parameters, dynamic_parameters):
     """Sample conformal geometry at Yee sites before deriving physical tensors."""
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
 
     def geometry_tiles(value):
         if state.conformal_factor.ndim == 6:
@@ -219,7 +219,7 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
         raise ValueError("Dynamical relativity requires a Cartesian numerical metric")
 
     bssn = dynamic_parameters.bssn_parameters
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     tracking_punctures = static_parameters.lapse_deleting
     if tracking_punctures:
         from PyPIC3D.relativity.punctures import (
@@ -308,7 +308,7 @@ def initialize_dynamical_relativity(particles, species, fields, static_parameter
         current = tuple(a + b for a, b in zip(current, source))
 
     E = compute_covariant_E(D, B, metric)
-    H = compute_covariant_H(D, B, metric, solver=static_parameters.solver)
+    H = compute_covariant_H(D, B, metric, cartoon=static_parameters.cartoon)
     # With B = H = 0 the spherical update needs only D and the new trajectory current.
     previous_D = zero if spherical else update_D(D, H, current, metric, static_parameters, native_parameters, -h, absorber=da)
     staggered_B = update_B(E, B, metric, static_parameters, native_parameters, -h / 2, absorber=ba)
@@ -340,7 +340,7 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
     previous_D, previous_B, common_B, h, absorber = history
     da, ba = (None, None) if absorber is None else absorber
     native_parameters = dynamic_parameters._replace(dt=h)
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     tracking_punctures = static_parameters.lapse_deleting
     if tracking_punctures:
         from PyPIC3D.relativity.punctures import puncture_history_current
@@ -373,7 +373,7 @@ def rephase_pic_state(particles, species, fields, new_metric, static_parameters,
                 punctures, metric, zero, static_parameters, native_parameters, centered=True)
             source = tuple(a + b for a, b in zip(source, puncture_source))
         E = compute_covariant_E(D, common_B, metric)
-        H = compute_covariant_H(D, common_B, metric, solver=static_parameters.solver)
+        H = compute_covariant_H(D, common_B, metric, cartoon=static_parameters.cartoon)
         next_D = update_D(D, H, source, metric, static_parameters, native_parameters, h, absorber=da)
         next_B = update_B(E, common_B, metric, static_parameters, native_parameters, h, absorber=ba)
         generators.append((next_D, next_B, source, pushed_u))

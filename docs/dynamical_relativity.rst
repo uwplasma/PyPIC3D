@@ -260,7 +260,13 @@ densitization and the leapfrog offset once.
 Spherical Cartoon grid
 ~~~~~~~~~~~~~~~~~~~~~~
 
-For ``dynamic_metric_spherical_sym``, specify exactly one of ``x_wind`` or
+With ``solver = "dynamic_metric"``, omit ``cartoon`` for Cartesian evolution
+(Python default ``None``). Set ``cartoon = "spherical"`` in ``[metric]`` for the
+spherical Cartoon runner. When this is the only key in the table, the
+initial geometry defaults to flat spacetime unless supplied separately.
+For file-based initial data, add the key to the existing ``[metric]`` table.
+
+For spherical Cartoon, specify exactly one of ``x_wind`` or
 ``x_max`` as the outer face radius :math:`R_{\max}`. Omit ``x_min``.
 Parity across the origin fixes the inner face at :math:`r=0` and the first
 cell center at :math:`\Delta r/2`, where :math:`\Delta r = R_{\max}/N_x`.
@@ -268,9 +274,12 @@ cell center at :math:`\Delta r/2`, where :math:`\Delta r = R_{\max}/N_x`.
 .. code-block:: toml
 
    [simulation_parameters]
-   solver = "dynamic_metric_spherical_sym"
+   solver = "dynamic_metric"
    Nx = 24
    x_max = 2.4
+
+   [metric]
+   cartoon = "spherical"
 
 Replacing ``x_max = 2.4`` with ``x_wind = 2.4`` gives the same grid.
 The radial centers run from 0.05 to 2.35, and the transverse support

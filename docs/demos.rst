@@ -23,7 +23,7 @@ Runnable examples live under ``demos/``, grouped into five families by solver:
      - ``static_metric``
      - Blandford-Znajek monopole, Kerr orbits, Wald/Meissner
    * - ``demos/dynamical_relativity/``
-     - ``dynamic_metric``, ``dynamic_metric_spherical_sym``
+     - ``dynamic_metric``
      - OS collapse, charged stellar collapse, spherical Cartoon collapse, relativistic two-stream
 
 

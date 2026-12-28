@@ -39,7 +39,7 @@ def refresh_fields(vector, static, locations, field_kind=None, metric=None, abso
     act on the physical vector: every copy into another node rescales by the
     ratio of target to source ``sqrt_gamma``.
     """
-    if static.solver == "dynamic_metric_spherical_sym" and field_kind is not None:
+    if static.cartoon == "spherical" and field_kind is not None:
         from PyPIC3D.relativity.spherical_symmetry import refresh_vector
         return refresh_vector(vector, static, locations, magnetic=field_kind == "B")
     if field_kind not in (None, 'D', 'B'):

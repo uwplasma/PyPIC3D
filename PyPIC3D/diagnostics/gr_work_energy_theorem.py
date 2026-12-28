@@ -5,8 +5,6 @@ matter/geometry RK4 method. Sample its integer endpoints and integrate powers
 with the trapezoidal rule. Measured energy is reconstructed independently.
 """
 
-from PyPIC3D.relativity.core import DYNAMIC_METRIC_SOLVERS
-
 from functools import partial
 import math
 from typing import NamedTuple
@@ -323,7 +321,7 @@ def initialize_tracker(particles, species, fields, static, dynamic):
     Called on the host after leapfrog initialization. The first coupled step
     re-establishes this baseline after its initial gauge/boundary preparation.
     """
-    if static.solver not in DYNAMIC_METRIC_SOLVERS:
+    if static.solver != "dynamic_metric":
         raise ValueError("GR work-energy theorem requires solver='dynamic_metric'")
     if particles.active.size:
         active_species = jnp.any(particles.active, axis=(0, 1, 2, 4))

@@ -19,7 +19,7 @@ def fluid_velocity(
         dynamic_parameters,
 ):
 
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     if spherical:
         from PyPIC3D.relativity.spherical_symmetry import shell_center_stencil, radial_shape_stencil, shell_volumes
         if direction != 0:

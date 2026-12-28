@@ -123,7 +123,7 @@ def compute_particle_energy_momentum(
         rho = jnp.zeros_like(template)
         return rho, jnp.zeros((3,) + rho.shape, rho.dtype), jnp.zeros((3, 3) + rho.shape, rho.dtype)
 
-    spherical = static_parameters.solver == "dynamic_metric_spherical_sym"
+    spherical = static_parameters.cartoon == "spherical"
     if spherical:
         from PyPIC3D.relativity.spherical_symmetry import (
             compact_field, radial_metric_grid, shell_integrals, shell_volumes,
