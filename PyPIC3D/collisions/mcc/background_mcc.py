@@ -106,7 +106,10 @@ def _mcc(key, x, u, active, spec, species_config, dyn):
     new_u, overflow, births = u[s], jnp.asarray(False), []
     for k, (ptype, cost, _, _, se, si) in enumerate(processes):
         sel = hit & (which == k)
-        g_after = jnp.sqrt(jnp.maximum(gn**2 - 2 * cost * E_CHARGE / mu, 0.0))[:, None]
+
+        left = gn**2 - 2 * cost * E_CHARGE / mu
+        g_after = jnp.where(left > 0, jnp.sqrt(jnp.where(left > 0, left, 1.0)), 0.0)[:, None]
+
         if ptype == "charge_exchange":
             v = vn
         elif ptype == "back":
