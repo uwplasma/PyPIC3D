@@ -1,6 +1,7 @@
 # Christopher Woolford July 2024
 # 3D PIC code in Python using the JAX library
 
+import shlex
 import time
 
 import jax
@@ -20,6 +21,9 @@ from PyPIC3D.utilities.toml_helpers import (
     load_config_file,
 )
 from PyPIC3D.initialization import initialize_simulation
+from PyPIC3D.utilities.checkpoint import (
+    CheckpointSteps, checkpoint_path, load_checkpoint, save_checkpoint,
+)
 
 
 def _raise_if_tiled_particles_overflowed(fields):
@@ -33,12 +37,29 @@ def _raise_if_tiled_particles_overflowed(fields):
 
 def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                 injection_interval_steps=1, bssn_state=None, bssn_evolution_parameters=None,
-                field_initializers=None):
+                field_initializers=None, restart=False, _cli_stats=None):
     """Run a simulation, optionally injecting neutral pairs in the static solver.
 
     The injector follows time_loop_static_metric's callable contract. Supply an
     explicit RNG key and reserve enough particle slots in the initial configuration.
+    Pass restart=True to resume a cancelled run with its original configuration.
     """
+    start = time.monotonic()
+    path = checkpoint_path(config_file, restart=restart)
+    enabled = jax.process_count() == 1 and pair_injector is None
+    if restart and not enabled:
+        raise ValueError("Restart requires a single process without a custom pair injector")
+
+    if restart:
+        if any(x is not None for x in (bssn_state, bssn_evolution_parameters, field_initializers)):
+            raise ValueError("Restart uses the saved state. Omit initialization overrides.")
+        runtime, start_step, initial_energy, elapsed = load_checkpoint(path, config_file)
+    else:
+        start_step, initial_energy, elapsed = 0, None, 0.0
+        runtime = initialize_simulation(config_file, bssn_state=bssn_state,
+                                        bssn_evolution_parameters=bssn_evolution_parameters,
+                                        field_initializers=field_initializers)
+
     (
         loop,
         particles,
@@ -48,9 +69,8 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
         plotting_parameters,
         plasma_parameters,
         species_config,
-    ) = initialize_simulation(config_file, bssn_state=bssn_state,
-                              bssn_evolution_parameters=bssn_evolution_parameters,
-                              field_initializers=field_initializers)
+    ) = runtime
+    del runtime
 
     Nt = static_parameters.Nt
     output_dir = static_parameters.output_dir
@@ -87,8 +107,7 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
 
     jit_loop = jax.jit(loop_with_static_parameters)
 
-    initial_energy = None
-    if not gr_metric:
+    if not restart and not gr_metric:
         initial_energy = sum(simulation_energy_components(
             particles, species_config, fields, static_parameters, dynamic_parameters))
 
@@ -96,9 +115,10 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
     # A common-time final snapshot is needed when the work-energy budget writes its
     # endpoint at t = Nt, and for filtered GR qualification.
     final_endpoint = work_energy_theorem or matched_gr
-    with open_simulation_output(static_parameters, dynamic_parameters, plotting_parameters) as writers:
-        iterations = Nt + int(final_endpoint)
-        for t in tqdm(range(iterations), disable=jax.process_index() != 0):
+    iterations = Nt + int(final_endpoint)
+    steps = CheckpointSteps(start_step, iterations, enabled=enabled)
+    with steps, open_simulation_output(static_parameters, dynamic_parameters, plotting_parameters) as writers:
+        for t in tqdm(steps, initial=start_step, total=iterations, disable=jax.process_index() != 0):
             if t % plotting_parameters["plotting_interval"] == 0 or (final_endpoint and t == Nt):
                 write_scalar_diagnostics(particles, species_config, fields, static_parameters,
                                          dynamic_parameters, t, initial_energy)
@@ -141,17 +161,19 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                 write_work_energy_tracker(
                     baseline_tracker(dynamic_parameters.work_energy_tracker), output_dir)
 
-        if work_energy_theorem:
+        if steps.cancelled:
+            block_until_ready((particles, fields, dynamic_parameters))
+        elif work_energy_theorem:
             # The loop writes before advancing; its final endpoint has not
             # appeared at any cadence. This also writes the sole Nt=0 sample.
             write_work_energy_tracker(dynamic_parameters.work_energy_tracker, output_dir)
 
-        if dynamic_metric:
+        if dynamic_metric and not steps.cancelled:
             from PyPIC3D.diagnostics.static_metric import print_bssn_constraints
             print_bssn_constraints("Final", particles, species_config, fields,
                                    static_parameters, dynamic_parameters)
 
-    return (
+    state = (
         static_parameters,
         dynamic_parameters,
         plotting_parameters,
@@ -160,6 +182,19 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
         fields,
         species_config,
     )
+    if steps.cancelled:
+        # Publish only after both writers have drained successfully.
+        elapsed += time.monotonic() - start
+        save_checkpoint(path, config_file, steps.next_step, initial_energy, state, elapsed)
+        if _cli_stats is not None:
+            print(f"Resume with: PyPIC3D --restart --config {shlex.quote(_cli_stats['config'])}")
+        raise SystemExit(128 + steps.signum)
+
+    if _cli_stats is not None:
+        _cli_stats["previous_time"] = elapsed
+    elif restart:
+        path.unlink()
+    return state
 
 
 def _configure_jax_runtime():
@@ -176,9 +211,10 @@ def _configure_jax_runtime():
 def main():
     _configure_jax_runtime()
 
-    toml_file = load_config_file()
+    toml_file, args = load_config_file(return_args=True)
+    stats = {"config": args.config}
 
-    start = time.time()
+    start = time.monotonic()
     (
         static_parameters,
         dynamic_parameters,
@@ -187,15 +223,15 @@ def main():
         particles,
         fields,
         species_config,
-    ) = block_until_ready(run_PyPIC3D(toml_file))
-    end = time.time()
+    ) = block_until_ready(run_PyPIC3D(toml_file, restart=args.restart, _cli_stats=stats))
+    end = time.monotonic()
 
     if static_parameters.solver not in ("static_metric", "dynamic_metric"):
         energies = simulation_energy_components(particles, species_config, fields,
                                                 static_parameters, dynamic_parameters)
         print_energy("Final", energies, dark_matter=static_parameters.solver == "dark_matter_yee")
 
-    duration = end - start
+    duration = stats["previous_time"] + (end - start)
     Nt = static_parameters.Nt
     simulation_stats = {
         "total_time": duration,
@@ -206,6 +242,8 @@ def main():
     dump_parameters_to_toml(
         simulation_stats, static_parameters, dynamic_parameters, plasma_parameters,
         plotting_parameters, particles)
+    if args.restart:
+        checkpoint_path(toml_file, restart=True).unlink()
 
     print("\nSimulation Complete")
     print(f"Total Simulation Time: {duration} s")
