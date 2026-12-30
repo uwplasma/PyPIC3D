@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 
-from PyPIC3D.collisions import apply_collisions
+from PyPIC3D.collisions.collisions import apply_collisions
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
 
 jax.config.update("jax_enable_x64", True)

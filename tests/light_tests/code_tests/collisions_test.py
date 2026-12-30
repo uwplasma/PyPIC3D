@@ -1,3 +1,6 @@
+import jax
+import numpy as np
+
 from tests.support.collisions_runtime_fixtures import (
     load_collisions_from_toml,
     make_config,
@@ -8,6 +11,17 @@ from tests.support.collisions_runtime_fixtures import (
 
 
 class TestCollisions(unittest.TestCase):
+    def test_typed_and_legacy_keys_produce_identical_binary_collisions(self):
+        particles = make_particles(n=32, cells=1)
+        specs = (("binary", 0, 0, 12.0),)
+        legacy, overflow = run(specs, particles, make_config())
+        typed, typed_overflow = run(
+            specs, particles._replace(key=jax.random.key(1)), make_config()
+        )
+        np.testing.assert_array_equal(typed.u, legacy.u)
+        np.testing.assert_array_equal(jax.random.key_data(typed.key), legacy.key)
+        self.assertEqual(bool(typed_overflow), bool(overflow))
+
     def test_ionization_creates_pairs_in_free_slots(self):
         config = make_config()
         particles = make_particles(scale=1.0e7)
