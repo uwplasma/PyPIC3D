@@ -37,18 +37,22 @@ def _raise_if_tiled_particles_overflowed(fields):
 
 def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                 injection_interval_steps=1, bssn_state=None, bssn_evolution_parameters=None,
-                field_initializers=None, restart=False, _cli_stats=None):
+                field_initializers=None, checkpointing=False, restart=False, _cli_stats=None):
     """Run a simulation, optionally injecting neutral pairs in the static solver.
 
     The injector follows time_loop_static_metric's callable contract. Supply an
     explicit RNG key and reserve enough particle slots in the initial configuration.
-    Pass restart=True to resume a cancelled run with its original configuration.
+    The CLI sets checkpointing=True to save on SIGINT/SIGTERM and exit.
+    Resuming a cancelled run requires both checkpointing=True and restart=True.
     """
     start = time.monotonic()
-    path = checkpoint_path(config_file, restart=restart)
-    enabled = jax.process_count() == 1 and pair_injector is None
+    if restart and not checkpointing:
+        raise ValueError("Restart requires checkpointing=True")
+    enabled = checkpointing and jax.process_count() == 1 and pair_injector is None
     if restart and not enabled:
         raise ValueError("Restart requires a single process without a custom pair injector")
+    if enabled:
+        path = checkpoint_path(config_file, restart=restart)
 
     if restart:
         if any(x is not None for x in (bssn_state, bssn_evolution_parameters, field_initializers)):
@@ -182,7 +186,7 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
         fields,
         species_config,
     )
-    if steps.cancelled:
+    if enabled and steps.cancelled:
         # Publish only after both writers have drained successfully.
         elapsed += time.monotonic() - start
         save_checkpoint(path, config_file, steps.next_step, initial_energy, state, elapsed)
@@ -223,7 +227,7 @@ def main():
         particles,
         fields,
         species_config,
-    ) = block_until_ready(run_PyPIC3D(toml_file, restart=args.restart, _cli_stats=stats))
+    ) = block_until_ready(run_PyPIC3D(toml_file, checkpointing=True, restart=args.restart, _cli_stats=stats))
     end = time.monotonic()
 
     if static_parameters.solver not in ("static_metric", "dynamic_metric"):

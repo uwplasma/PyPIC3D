@@ -50,7 +50,7 @@ class CheckpointEvolutionTests(unittest.TestCase):
         previous = signal.getsignal(signal.SIGINT)
         with patch.object(driver, "_raise_if_tiled_particles_overflowed", interrupt_step):
             with self.assertRaises(SystemExit) as stopped:
-                driver.run_PyPIC3D(config, **kwargs)
+                driver.run_PyPIC3D(config, checkpointing=True, **kwargs)
         self.assertEqual(stopped.exception.code, 130)
         self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
@@ -79,7 +79,7 @@ class CheckpointEvolutionTests(unittest.TestCase):
                     self.assertEqual(next_step, 2)
                     self.assertGreater(total, elapsed)
                     self.assertEqual(energy, baseline)
-                result = driver.run_PyPIC3D(config, restart=True)
+                result = driver.run_PyPIC3D(config, checkpointing=True, restart=True)
         self.assertFalse(checkpoint.exists())
         self.assert_same_state((result[1], result[4:]), (reference[1], reference[4:]))
 

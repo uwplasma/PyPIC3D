@@ -40,6 +40,10 @@ class CheckpointSteps:
     def request(self, signum, frame):
         if self.signum is None:
             self.signum = signum
+        else:
+            # A second interrupt forces termination, even if the signal changed.
+            signal.signal(signum, signal.SIG_DFL)
+            signal.raise_signal(signum)
 
     def __enter__(self):
         if self.enabled and threading.current_thread() is threading.main_thread():

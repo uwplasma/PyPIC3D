@@ -19,6 +19,7 @@ from PyPIC3D import __main__ as driver
 from PyPIC3D.diagnostics import simulation_output
 from PyPIC3D.utilities import checkpoint
 from tests.kernel_fixtures import kernel_parameters
+from tests.support.distributed.sharded_openpmd import simulation_config
 
 
 class CheckpointStepTests(unittest.TestCase):
@@ -28,12 +29,22 @@ class CheckpointStepTests(unittest.TestCase):
             for t in tqdm(steps, disable=True):
                 self.assertEqual(t, 423)
                 signal.raise_signal(signal.SIGINT)
-                signal.raise_signal(signal.SIGTERM)
                 self.assertFalse(steps.cancelled)
             self.assertTrue(steps.cancelled)
             self.assertEqual(steps.signum, signal.SIGINT)
             self.assertEqual(steps.next_step, 424)
         self.assertIs(signal.getsignal(signal.SIGINT), previous)
+
+    def test_second_signal_uses_default_action(self):
+        for second in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.getsignal(second)
+            with self.subTest(second=second), checkpoint.CheckpointSteps(0, 2) as steps:
+                signal.raise_signal(signal.SIGINT)
+                with patch.object(signal, "raise_signal") as resend:
+                    steps.request(second, None)
+                    self.assertEqual(signal.getsignal(second), signal.SIG_DFL)
+                    resend.assert_called_once_with(second)
+            self.assertIs(signal.getsignal(second), previous)
 
     def test_started_gr_endpoint_is_never_replayed(self):
         with checkpoint.CheckpointSteps(3, 4) as steps:
@@ -143,6 +154,44 @@ class CheckpointTests(unittest.TestCase):
         del members["particles.npy"]
         check_invalid(header, "particles")
 
+    def test_library_run_ignores_checkpoint_and_leaves_signals_alone(self):
+        static, dynamic, plotting, plasma, particles, fields, species = self.state
+        runtime = None, particles, fields, static, dynamic, plotting, plasma, species
+        self.path.write_bytes(b"existing checkpoint")
+        with patch.object(driver, "initialize_simulation", return_value=runtime), \
+             patch.object(driver, "checkpoint_path") as path, patch.object(signal, "signal") as install:
+            result = driver.run_PyPIC3D(self.config)
+            self.assertIs(result[4], particles)
+            with self.assertRaisesRegex(ValueError, "checkpointing=True"):
+                driver.run_PyPIC3D(self.config, restart=True)
+            path.assert_not_called()
+            install.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), b"existing checkpoint")
+
+    def test_electrostatic_restart_matches_uninterrupted_evolution(self):
+        config = simulation_config(self.root / "reference", None, output=False)
+        config["simulation_parameters"].update(solver="electrostatic", particle_tile_nx=8, Nt=2)
+        config["particle1"]["initial_x"] = -.8
+        reference = driver.run_PyPIC3D(config)
+
+        config["simulation_parameters"]["output_dir"] = str(self.root)
+        with patch.object(driver, "_raise_if_tiled_particles_overflowed",
+                          side_effect=lambda fields: signal.raise_signal(signal.SIGINT)):
+            with self.assertRaises(SystemExit) as stopped:
+                driver.run_PyPIC3D(config, checkpointing=True)
+        self.assertEqual(stopped.exception.code, 130)
+        saved, step, _, _ = checkpoint.load_checkpoint(self.path, config)
+        self.assertEqual(step, 1)
+
+        with patch.object(driver, "initialize_simulation", side_effect=AssertionError("reinitialized")):
+            resumed = driver.run_PyPIC3D(config, checkpointing=True, restart=True)
+        # Compare particle state and fields after the second real update.
+        self.assertFalse(bool(jnp.array_equal(saved[1].x, resumed[4].x)))
+        self.assertEqual(jax.tree.structure(resumed[4:6]), jax.tree.structure(reference[4:6]))
+        for actual, expected in zip(jax.tree.leaves(resumed[4:6]), jax.tree.leaves(reference[4:6])):
+            self.assertEqual(actual.dtype, expected.dtype)
+            self.assertTrue(bool(jnp.array_equal(actual, expected)))
+
     def test_cancel_before_first_step_and_resume_zero_steps(self):
         static, dynamic, plotting, plasma, particles, fields, species = self.state
         runtime = None, particles, fields, static, dynamic, plotting, plasma, species
@@ -154,14 +203,14 @@ class CheckpointTests(unittest.TestCase):
         with patch.object(driver, "initialize_simulation", return_value=runtime), \
              patch.object(driver, "tqdm", cancel):
             with self.assertRaises(SystemExit) as error:
-                driver.run_PyPIC3D(self.config)
+                driver.run_PyPIC3D(self.config, checkpointing=True)
         self.assertEqual(error.exception.code, 143)
         self.assertFalse((self.root / "unused").exists())
         self.assertTrue(self.path.exists())
         with patch.object(driver, "initialize_simulation") as fresh:
             with self.assertRaisesRegex(FileExistsError, "--restart"):
-                driver.run_PyPIC3D(self.config)
-            result = driver.run_PyPIC3D(self.config, restart=True)
+                driver.run_PyPIC3D(self.config, checkpointing=True)
+            result = driver.run_PyPIC3D(self.config, checkpointing=True, restart=True)
             fresh.assert_not_called()
         self.assertTrue(bool(jnp.array_equal(jax.random.key_data(result[4]), jax.random.key_data(particles))))
         self.assertEqual(result[4].dtype, particles.dtype)
@@ -173,27 +222,27 @@ class CheckpointTests(unittest.TestCase):
         with patch.object(driver, "open_simulation_output") as writers, \
              patch.object(driver, "initialize_simulation") as fresh:
             with self.assertRaisesRegex(FileNotFoundError, "checkpoint"):
-                driver.run_PyPIC3D(self.config, restart=True)
+                driver.run_PyPIC3D(self.config, checkpointing=True, restart=True)
             checkpoint.save_checkpoint(self.path, self.config, 0, None, self.state, 0.)
             valid = self.path.read_bytes()
             with self.assertRaisesRegex(ValueError, "configuration"):
-                driver.run_PyPIC3D(dict(self.config, plotting={"plotting_interval": 3}), restart=True)
+                driver.run_PyPIC3D(dict(self.config, plotting={"plotting_interval": 3}), checkpointing=True, restart=True)
             with patch.object(checkpoint, "make_field_mesh", side_effect=ValueError("insufficient devices")):
                 with self.assertRaisesRegex(ValueError, "insufficient devices"):
-                    driver.run_PyPIC3D(self.config, restart=True)
+                    driver.run_PyPIC3D(self.config, checkpointing=True, restart=True)
             for filename in ("particles.h5", "fields.h5"):
                 series = self.data / filename
                 series.touch()
                 with self.assertRaisesRegex(ValueError, "stale checkpoint"):
-                    driver.run_PyPIC3D(self.config, restart=True)
+                    driver.run_PyPIC3D(self.config, checkpointing=True, restart=True)
                 series.unlink()
             history.write_text("0., 1.\n1., 2.\n")
             with self.assertRaisesRegex(ValueError, "stale checkpoint"):
-                driver.run_PyPIC3D(self.config, restart=True)
+                driver.run_PyPIC3D(self.config, checkpointing=True, restart=True)
             self.assertEqual(self.path.read_bytes(), valid)
             self.path.write_bytes(valid[:-40] + b"corrupted")
             with self.assertRaisesRegex(ValueError, "checksum"):
-                driver.run_PyPIC3D(self.config, restart=True)
+                driver.run_PyPIC3D(self.config, checkpointing=True, restart=True)
             self.assertEqual(history.read_text(), "0., 1.\n1., 2.\n")
             writers.assert_not_called()
             fresh.assert_not_called()
@@ -240,13 +289,13 @@ class CheckpointTests(unittest.TestCase):
         with patch.object(driver, "initialize_simulation", return_value=runtime), \
              patch.object(simulation_output, "create_async_tiled_openpmd_field_writer", create_writer):
             with self.assertRaisesRegex(OSError, "write failed"):
-                driver.run_PyPIC3D(self.config)
+                driver.run_PyPIC3D(self.config, checkpointing=True)
         writer.close.assert_called_once_with(raise_errors=True)
         self.assertFalse(self.path.exists())
 
     def test_unsupported_restart(self):
         with self.assertRaisesRegex(ValueError, "pair injector"):
-            driver.run_PyPIC3D(self.config, restart=True, pair_injector=Mock())
+            driver.run_PyPIC3D(self.config, checkpointing=True, restart=True, pair_injector=Mock())
         with patch.object(jax, "process_count", return_value=2):
             with self.assertRaisesRegex(ValueError, "single process"):
-                driver.run_PyPIC3D(self.config, restart=True)
+                driver.run_PyPIC3D(self.config, checkpointing=True, restart=True)
