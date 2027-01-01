@@ -492,12 +492,17 @@ class SphericalCouplingTests(unittest.TestCase):
         from pathlib import Path
         from contextlib import redirect_stdout, redirect_stderr
         from io import StringIO
+        from unittest.mock import patch
         from PyPIC3D.__main__ import run_PyPIC3D
+        from PyPIC3D.diagnostics.simulation_output import write_cartoon_diagnostics
         from PyPIC3D.utilities.toml_helpers import static_parameters_for_output
         with tempfile.TemporaryDirectory() as folder, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-            result = run_PyPIC3D({"metric": {"cartoon": "spherical"}, "simulation_parameters": dict(
-                solver="dynamic_metric", output_dir=folder,
-                current_calculation="esirkepov", Nx=24, x_wind=2.4, Nt=1, dt=.01)})
+            with patch("PyPIC3D.__main__.write_cartoon_diagnostics", wraps=write_cartoon_diagnostics) as flush:
+                result = run_PyPIC3D({"metric": {"cartoon": "spherical"},
+                    "plotting": {"plotting_interval": 3}, "simulation_parameters": dict(
+                    solver="dynamic_metric", output_dir=folder,
+                    current_calculation="esirkepov", Nx=24, x_wind=2.4, Nt=5, dt=.01)})
+            assert [call.args[1] for call in flush.call_args_list] == [3, 5]
             static = result[0]
             assert static_parameters_for_output(static)["solver"] == "dynamic_metric"
             assert static_parameters_for_output(static)["cartoon"] == "spherical"
@@ -508,6 +513,10 @@ class SphericalCouplingTests(unittest.TestCase):
                          "active_charge", "puncture_charge", "escaped_charge"):
                 lines = (Path(folder)/"data"/(name+".txt")).read_text().splitlines()
                 assert len(lines) >= 1
+                if name in ("shell_charge_error_max", "max_cell_displacement"):
+                    times = jnp.array([float(line.split(",")[0]) for line in lines])
+                    assert times.size == 5
+                    assert jnp.allclose(times, .01 * jnp.arange(1, 6), rtol=0., atol=1.e-14)
                 for line in lines:
                     assert abs(float(line.split()[-1])) < 1.e-12
 

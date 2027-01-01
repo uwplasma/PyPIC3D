@@ -1,6 +1,7 @@
 """Simulation snapshots, scalar diagnostics, and output writer lifetime."""
 
 from contextlib import contextmanager
+import math
 import os
 
 import jax
@@ -47,6 +48,34 @@ def write_data(filename, time, value):
     """Collective diagnostics run everywhere; only rank zero appends scalar files."""
     if jax.process_index() == 0:
         _write_data(filename, time, value)
+
+
+def write_cartoon_diagnostics(samples, last_step, output_dir):
+    """Check every push before the next snapshot and append one batch per file."""
+    displacement_lines = []
+    shell_lines = []
+    first_step = last_step - len(samples) + 1
+    for step, (bssn_time, diagnostics) in enumerate(jax.device_get(samples), first_step):
+        displacement = float(diagnostics["max_cell_displacement"])
+        if not math.isfinite(displacement):
+            raise RuntimeError(f"Nonfinite Cartoon particle push at step {step}")
+        if displacement > 1. + 1.e-12:
+            raise RuntimeError(f"Cartoon particle exceeded one cell at step {step}: {displacement}")
+        displacement_lines.append(f"{float(bssn_time)}, {displacement}\n")
+
+        if "shell_charge_error" in diagnostics:
+            # Check both PIC half-steps before max() can hide a NaN.
+            errors = tuple(float(v) for v in diagnostics["shell_charge_error"])
+            if not all(math.isfinite(v) for v in errors):
+                raise RuntimeError(f"Nonfinite shell charge error at step {step}: {errors}")
+            shell_lines.append(f"{float(bssn_time)}, {max(errors)}\n")
+
+    if jax.process_index() == 0:
+        with open(f"{output_dir}/data/max_cell_displacement.txt", "a") as f:
+            f.writelines(displacement_lines)
+        if shell_lines:
+            with open(f"{output_dir}/data/shell_charge_error_max.txt", "a") as f:
+                f.writelines(shell_lines)
 
 
 def write_work_energy_tracker(tracker, output_dir):

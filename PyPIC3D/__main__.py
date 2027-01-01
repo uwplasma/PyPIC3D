@@ -1,8 +1,6 @@
-from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 # Christopher Woolford July 2024
 # 3D PIC code in Python using the JAX library
 
-import math
 import time
 
 import jax
@@ -13,11 +11,12 @@ from PyPIC3D.diagnostics.simulation_output import (
     open_simulation_output,
     write_simulation_output,
     write_scalar_diagnostics,
-    write_data,
+    write_cartoon_diagnostics,
     write_work_energy_tracker,
     simulation_energy_components,
     print_energy,
 )
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 from PyPIC3D.utilities.toml_helpers import (
     dump_parameters_to_toml,
     load_config_file,
@@ -102,10 +101,12 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
     # A common-time final snapshot is needed when the work-energy budget writes its
     # endpoint at t = Nt, and for filtered GR qualification.
     final_endpoint = work_energy_theorem or matched_gr or cartoon
+    cartoon_samples = []
+    plotting_interval = plotting_parameters["plotting_interval"]
     with open_simulation_output(static_parameters, dynamic_parameters, plotting_parameters) as writers:
         iterations = Nt + int(final_endpoint)
         for t in tqdm(range(iterations), disable=jax.process_index() != 0):
-            if t % plotting_parameters["plotting_interval"] == 0 or (final_endpoint and t == Nt):
+            if t % plotting_interval == 0 or (final_endpoint and t == Nt):
                 write_scalar_diagnostics(particles, species_config, fields, static_parameters,
                                          dynamic_parameters, t, initial_energy)
                 write_simulation_output(particles, species_config, fields, static_parameters,
@@ -125,24 +126,14 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
             if dynamic_metric:
                 particles, fields, dynamic_parameters = result[:3]
                 if cartoon:
-                    diagnostics = result[3]
-                    displacement = float(diagnostics["max_cell_displacement"])
-                    if not math.isfinite(displacement):
-                        raise RuntimeError(f"Nonfinite Cartoon particle push at step {t+1}")
-                    if displacement > 1. + 1.e-12:
-                        raise RuntimeError(f"Cartoon particle exceeded one cell at step {t+1}: {displacement}")
-                    time = dynamic_parameters.bssn_parameters.time
-                    write_data(f"{output_dir}/data/max_cell_displacement.txt", time, displacement)
-                    if "shell_charge_error" in diagnostics:
-                        # Check both PIC half-steps before max() can hide a NaN.
-                        errors = tuple(float(v) for v in diagnostics["shell_charge_error"])
-                        if not all(math.isfinite(v) for v in errors):
-                            raise RuntimeError(f"Nonfinite shell charge error at step {t+1}: {errors}")
-                        write_data(f"{output_dir}/data/shell_charge_error_max.txt", time, max(errors))
-                if static_parameters.lapse_deleting:
-                    from PyPIC3D.relativity.punctures import check_puncture_status
+                    # Keep every step on device until output, bounding memory for sparse snapshots.
+                    bssn_time = dynamic_parameters.bssn_parameters.time
+                    cartoon_samples.append((bssn_time, result[3]))
+                    step = t + 1
+                    if step % plotting_interval == 0 or step == Nt or len(cartoon_samples) == 1024:
+                        write_cartoon_diagnostics(cartoon_samples, step, output_dir)
+                        cartoon_samples.clear()
 
-                    check_puncture_status(dynamic_parameters.bssn_parameters.punctures)
             elif pair_injector is None:
                 particles, fields = result
             else:
@@ -154,7 +145,14 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                         f"Pair injection capacity/species failure at step {t}: "
                         f"requested={requested}, inserted={inserted}, "
                         f"rejected={rejected}")
-            _raise_if_tiled_particles_overflowed(fields)
+
+            # Both overflow flags persist across steps, so check them at each Cartoon flush.
+            if not cartoon_samples:
+                if dynamic_metric and static_parameters.lapse_deleting:
+                    from PyPIC3D.relativity.punctures import check_puncture_status
+
+                    check_puncture_status(dynamic_parameters.bssn_parameters.punctures)
+                _raise_if_tiled_particles_overflowed(fields)
             if work_energy_theorem and t == 0:
                 # The first step establishes its baseline after applying any
                 # prescribed geometry callbacks and aligning the PIC history.

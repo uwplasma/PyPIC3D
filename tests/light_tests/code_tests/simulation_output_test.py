@@ -17,6 +17,18 @@ from PyPIC3D.initialization import initialize_simulation
 
 
 class SimulationOutputTests(unittest.TestCase):
+    def test_cartoon_batch_checks_intermediate_push_and_both_half_steps(self):
+        valid = dict(max_cell_displacement=.5, shell_charge_error=(0., 0.))
+        for bad, message in (
+            (dict(max_cell_displacement=1.01), "exceeded one cell"),
+            (dict(max_cell_displacement=jnp.nan), "Nonfinite Cartoon particle push"),
+            (dict(shell_charge_error=(jnp.nan, 0.)), "Nonfinite shell charge error"),
+            (dict(shell_charge_error=(0., jnp.nan)), "Nonfinite shell charge error"),
+        ):
+            samples = [(.4, valid), (.5, valid | bad), (.6, valid)]
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, message + " at step 5"):
+                simulation_output.write_cartoon_diagnostics(samples, 6, None)
+
     def test_invalid_particle_dump_stride_is_rejected_during_setup(self):
         for stride in (0, -1, 1.5, True, "2"):
             with self.subTest(stride=stride), self.assertRaisesRegex(ValueError, "particle_dump_stride"):
