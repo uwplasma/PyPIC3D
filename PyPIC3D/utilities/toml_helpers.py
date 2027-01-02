@@ -13,17 +13,19 @@ import tqdm
 from PyPIC3D.utilities.parameters import dynamic_parameters_for_output, static_parameters_for_output
 
 
-def load_config_file():
+def load_config_file(*, return_args=False):
     """
     Parse the command-line configuration path and load its TOML contents.
     """
     parser = argparse.ArgumentParser(description="3D PIC code using Jax")
-    parser.add_argument('--config', type=str, help='Path to the configuration file')
+    parser.add_argument('--config', required=True, help='Path to the configuration file')
+    parser.add_argument('--restart', action='store_true',
+                        help='Resume checkpoint.npz in the configured output directory')
     args = parser.parse_args()
     config_file = args.config
     print(f"Using Configuration File: {config_file}")
     toml_file = toml.load(config_file)
-    return toml_file
+    return (toml_file, args) if return_args else toml_file
 
 
 def grab_field_keys(config):
