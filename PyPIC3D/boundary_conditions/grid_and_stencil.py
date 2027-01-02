@@ -91,7 +91,7 @@ def uniform_axis_spacing(axis):
     return axis[1] - axis[0] if len(axis) > 1 else 1.0
 
 
-def compute_particle_anchor(position, grid_axis, shape_factor):
+def compute_particle_anchor(position, grid_axis, shape_factor, *, radial_origin=None):
     """
     Compute the nearest grid index (anchor) for each particle along one axis.
 
@@ -104,18 +104,24 @@ def compute_particle_anchor(position, grid_axis, shape_factor):
         position (jnp.ndarray): Particle positions along this axis (m).
         grid_axis (jnp.ndarray): 1D grid coordinates for this axis (m).
         shape_factor (int): Particle shape order (1 = CIC, 2 = TSC).
+        radial_origin: First physical C index on a half-cell radial grid.
 
     Returns:
         jnp.ndarray: Integer anchor indices, one per particle.
     """
     spacing = uniform_axis_spacing(grid_axis)
     origin = grid_axis[0]
+    coordinate = (position - origin) / spacing
+    if radial_origin is not None:
+        # The origin is exactly halfway between the parity ghost and first C node.
+        # Roundoff in grid[1] - grid[0] can otherwise give TSC the ghost anchor.
+        coordinate = jnp.where(position == 0., radial_origin - .5, coordinate)
     # CIC (shape_factor == 1): anchor at the left cell boundary (floor).
     # TSC (shape_factor == 2): anchor at the nearest grid node (round).
     return jax.lax.cond(
         shape_factor == 1,
-        lambda _: jnp.floor((position - origin) / spacing).astype(int),
-        lambda _: jnp.round((position - origin) / spacing).astype(int),
+        lambda _: jnp.floor(coordinate).astype(int),
+        lambda _: jnp.round(coordinate).astype(int),
         operand=None,
     )
 

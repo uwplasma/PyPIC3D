@@ -14,7 +14,8 @@ from PyPIC3D.boundary_conditions.ghost_cells import (
 )
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
 from PyPIC3D.particles.particle_batching import (
-    number_of_particle_batches,
+    TILE_AXES,
+    loop_particle_batches,
     particle_batch_indices,
     prepare_particle_batches,
 )
@@ -118,12 +119,10 @@ def _deposit_esirkepov_tiles(
         endpoint_flat = endpoint_tile.reshape(-1, 3)
         velocity_flat = velocity_tile.reshape(-1, 3)
         slots_per_species = active_tile.shape[-1]
-        n_batches = number_of_particle_batches(n_active, batch_size)
         tile_axis_grids = tuple(grid[tx, ty, tz] for grid in grids)
         safe_position = jnp.stack(tuple(grid[grid.size // 2] for grid in tile_axis_grids))
 
-        def deposit_batch(batch_state):
-            batch_index, tile_Jx, tile_Jy, tile_Jz = batch_state
+        def deposit_batch(batch_index, current):
             particle_indices, valid = particle_batch_indices(
                 active_indices, n_active, batch_index, batch_size,
             )
@@ -138,31 +137,24 @@ def _deposit_esirkepov_tiles(
 
             # Accumulate raw tile currents; fold and refresh their halos once
             # after all particles and tiles have deposited.
-            tile_Jx, tile_Jy, tile_Jz = esirkepov_tile_currents(
+            return esirkepov_tile_currents(
                 tuple(endpoint_batch[:, axis] for axis in range(3)),
                 tuple(old_batch[:, axis] for axis in range(3)),
                 tuple(velocity_batch[:, axis] for axis in range(3)),
                 charge, valid.astype(old_tile.dtype),
                 tuple(update_axes[:, axis] for axis in range(3)),
                 tile_axis_grids, active_axes, local_shape,
-                (tile_Jx, tile_Jy, tile_Jz), static.shape_factor,
+                current, static.shape_factor,
                 dynamic.dx, dynamic.dy, dynamic.dz, dynamic.dt,
+                radial_origin=guard if static.cartoon == "spherical" else None,
             )
-            return batch_index + 1, tile_Jx, tile_Jy, tile_Jz
 
-        def batches_remaining(batch_state):
-            batch_index, _, _, _ = batch_state
-            return batch_index < n_batches
-
-        _, tile_Jx, tile_Jy, tile_Jz = jax.lax.while_loop(
-            batches_remaining, deposit_batch, (jnp.asarray(0), *templates),
-        )
-        return tile_Jx, tile_Jy, tile_Jz
+        return loop_particle_batches(deposit_batch, templates, n_active, batch_size, particle_capacity, TILE_AXES)
 
     tile_indices = jnp.meshgrid(*(jnp.arange(count) for count in tile_counts), indexing="ij")
     deposit_tiles = deposit_one_tile
-    for _ in range(3):
-        deposit_tiles = jax.vmap(deposit_tiles, in_axes=(0, 0, 0, 0, 0, 0, 0), out_axes=0)
+    for axis in reversed(TILE_AXES):
+        deposit_tiles = jax.vmap(deposit_tiles, axis_name=axis)
     current = deposit_tiles(old_positions, endpoints, coordinate_velocity, active, *tile_indices)
     current = fold_tiled_ghost_cells(
         current, static, num_guard_cells=guard, bc_type=BC_TYPE_PARTICLE,
@@ -188,6 +180,7 @@ def esirkepov_tile_currents(
     dy,
     dz,
     dt,
+    radial_origin=None,
 ):
     """
     Esirkepov charge-conserving current for the particles owned by one tile.
@@ -219,11 +212,11 @@ def esirkepov_tile_currents(
     local_Nx, local_Ny, local_Nz = local_shape
     Jx_template, Jy_template, Jz_template = templates
     N_particles = old_x.shape[0]
-    x0 = compute_particle_anchor(x, x_grid, shape_factor)
+    x0 = compute_particle_anchor(x, x_grid, shape_factor, radial_origin=radial_origin)
     y0 = compute_particle_anchor(y, y_grid, shape_factor)
     z0 = compute_particle_anchor(z, z_grid, shape_factor)
     # get the particle anchor points for the new positions in each axis
-    old_x0 = compute_particle_anchor(old_x, x_grid, shape_factor)
+    old_x0 = compute_particle_anchor(old_x, x_grid, shape_factor, radial_origin=radial_origin)
     old_y0 = compute_particle_anchor(old_y, y_grid, shape_factor)
     old_z0 = compute_particle_anchor(old_z, z_grid, shape_factor)
     # get the particle anchor points for the old positions in each axis

@@ -1,0 +1,149 @@
+# python initial_data.py
+# PyPIC3D --config charged_star.toml
+# python plot_analytical_comparison.py
+#
+# Gaussian G = c = 1. Initially M_ADM = 1, Q = 0.2 and surface R = 10.
+# The four dust bands have the same q/m. Their weights sum to unity over
+# all 108000 shells. Recalibrate mass with initial_data.py if Nx changes.
+
+[simulation_parameters]
+name = "spherically_symmetric_charge_collapse"
+output_dir = "outputs"
+solver = "dynamic_metric"
+metric = "numerical"
+metric_backreaction = true
+
+# One positive radial ray. C nodes start at dr/2, D_x faces at dr.
+Nx = 4000
+Ny = 1
+Nz = 1
+x_wind = 100.0
+guard_cells = 4
+cfl = 0.05
+Nt = 64000
+t_wind = 80.0
+
+x_bc = "constant"
+y_bc = "periodic"
+z_bc = "periodic"
+particle_x_bc = "absorbing"
+particle_y_bc = "periodic"
+particle_z_bc = "periodic"
+
+particle_pusher = "hybrid_boris_geodesic"
+particle_batch_size = 8192
+particle_tile_capacity_factor = 1.0
+shape_factor = 2
+current_calculation = "esirkepov"
+filter_j = "none"
+
+# Deposit captured shells at the stationary origin using their final trajectory.
+lapse_deleting = true
+lapse_threshold = 0.1
+
+[plotting]
+plotting_interval = 400     # 0.5 M, including t = 0 and t = 80 M
+plot_openpmd_fields = true
+plot_openpmd_particles = true
+plotchargedensity = true
+dump_fields = true
+dump_particles = true
+
+[metric]
+cartoon = "spherical"
+conformal_metric = "initial_data/conformal_metric.npy"
+conformal_factor = "initial_data/conformal_factor.npy"
+lapse = "initial_data/lapse.npy"
+traceless_K = false
+trace_K = false
+conformal_connection = false
+shift = false
+time = 0.0
+
+gauge = "1+log"
+zero_shift = false
+eta = 2.0
+g = 0.75
+kappa = 0.1
+nu = 0.02
+xr_bc = "sommerfeld"
+
+# The same zero array supplies y, z and all three covariant momenta.
+
+[particle1]   # 0 < R < 0.1
+name = "dust_1"
+N_particles = 27000
+charge = 0.2
+mass = 1.0646975179653577
+weight = 3.4698482560022203e-11
+temperature = 0.0
+x_bc = "absorbing"
+initial_x = "initial_data/dust_1_initial_x.npy"
+initial_y = "initial_data/zero.npy"
+initial_z = "initial_data/zero.npy"
+initial_vx = "initial_data/zero.npy"
+initial_vy = "initial_data/zero.npy"
+initial_vz = "initial_data/zero.npy"
+
+[particle2]   # 0.1 < R < 1
+name = "dust_2"
+N_particles = 27000
+charge = 0.2
+mass = 1.0646975179653577
+weight = 3.4684417185403077e-08
+temperature = 0.0
+x_bc = "absorbing"
+initial_x = "initial_data/dust_2_initial_x.npy"
+initial_y = "initial_data/zero.npy"
+initial_z = "initial_data/zero.npy"
+initial_vx = "initial_data/zero.npy"
+initial_vy = "initial_data/zero.npy"
+initial_vz = "initial_data/zero.npy"
+
+[particle3]   # 1 < R < 4
+name = "dust_3"
+N_particles = 27000
+charge = 0.2
+mass = 1.0646975179653577
+weight = 2.2076622836776917e-06
+temperature = 0.0
+x_bc = "absorbing"
+initial_x = "initial_data/dust_3_initial_x.npy"
+initial_y = "initial_data/zero.npy"
+initial_z = "initial_data/zero.npy"
+initial_vx = "initial_data/zero.npy"
+initial_vy = "initial_data/zero.npy"
+initial_vz = "initial_data/zero.npy"
+
+[particle4]   # 4 < R < 10
+name = "dust_4"
+N_particles = 27000
+charge = 0.2
+mass = 1.0646975179653577
+weight = 3.4794655637691381e-05
+temperature = 0.0
+x_bc = "absorbing"
+initial_x = "initial_data/dust_4_initial_x.npy"
+initial_y = "initial_data/zero.npy"
+initial_z = "initial_data/zero.npy"
+initial_vx = "initial_data/zero.npy"
+initial_vy = "initial_data/zero.npy"
+initial_vz = "initial_data/zero.npy"
+
+[field1]
+name = "D_x"
+type = 0
+path = "initial_data/physical_D_x.npy"
+evolve = true
+
+[field2]
+name = "D_y"
+type = 1
+path = "initial_data/physical_D_y.npy"
+evolve = true
+
+[field3]
+name = "D_z"
+type = 2
+path = "initial_data/physical_D_z.npy"
+evolve = true

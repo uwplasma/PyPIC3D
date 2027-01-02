@@ -42,6 +42,10 @@ Initialization Options
 - Update controls: ``update_x``, ``update_y``, and ``update_z``. A false flag
   freezes both the position and velocity component and suppresses that
   species' current contribution in the same direction.
+  In spherical Cartoon mode, only ``update_x`` is allowed. It defaults to true.
+  Setting it to false freezes the shell radius and all three momentum components.
+  The shell still contributes charge but carries no transport current.
+  Supplying ``update_y`` or ``update_z`` raises ``ValueError`` regardless of value.
 
 Without external arrays, positions are sampled uniformly within the species
 bounds and velocities are sampled from the configured thermal distributions.
@@ -141,11 +145,10 @@ Supported values are:
 Inactive particles retain allocated slots for static JAX shapes but no longer
 move, push, deposit, or contribute to particle diagnostics.
 
-Lapse Deletion
-~~~~~~~~~~~~~~
+Lapse deletion and puncture capture
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``static_metric`` and ``dynamic_metric`` solvers support an additional
-interior boundary that removes particles in regions of small lapse:
+All three GR solvers accept these particle boundary settings.
 
 .. code-block:: toml
 
@@ -153,15 +156,25 @@ interior boundary that removes particles in regions of small lapse:
    lapse_deleting = true
    lapse_threshold = 0.1
 
-``lapse_deleting`` defaults to ``false`` and ``lapse_threshold`` defaults to
-``0.1``. The threshold must be finite and positive. Enabling this boundary for
-other solvers is an error. It applies to every species, including stationary
-and neutral particles, independently of the three box-boundary settings.
-Dynamic-metric PIC still requires periodic box boundaries.
+The boundary defaults to disabled. The threshold defaults to 0.1 and must be
+finite and positive. The boundary applies to every species, including
+stationary and neutral particles, independently of the box boundaries.
 
-A particle becomes inactive when the cubic Hermite interpolant of the native
-``metric.center.lapse`` at its position satisfies
-:math:`\alpha < \mathtt{lapse\_threshold}`. Equality survives.
+For ``static_metric``, a particle becomes inactive when the cubic Hermite
+interpolant of the native ``metric.center.lapse`` at its position falls below
+``lapse_threshold``. Equality survives. This removes the particle source.
+
+For both ``dynamic_metric`` geometries, the threshold
+controls puncture detection. Capture requires the same deposition anchor
+as an active puncture. The final trajectory deposits the particle's signed
+charge onto the puncture. This requires Esirkepov current, selected
+automatically when the current method is omitted. The initial histogram and
+particle dump show the surviving particles at the initial time, before the
+backward momentum seed. See :doc:`dynamical_relativity` for detection and timing.
+
+The old Cartoon ``puncture_charge_transfer`` key is ignored. In particular,
+setting it to ``false`` no longer disables transfer. Set ``lapse_deleting = false``
+to disable puncture capture altogether.
 
 Tiled Particle State
 --------------------

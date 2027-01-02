@@ -2,6 +2,10 @@ import jax
 from jax import jit
 import jax.numpy as jnp
 
+from PyPIC3D.boundary_conditions.grid_and_stencil import (
+    BC_ABSORBING, collapse_tiled_axis_stencil, prepare_particle_axis_stencil,
+)
+
 
 def _zeroth_order_axis_weights(delta, spacing):
     """Zeroth-order (NGP) weights along one axis: all weight on the anchor node."""
@@ -83,3 +87,21 @@ def get_zeroth_order_weights(deltax, deltay, deltaz, dx, dy, dz):
         _zeroth_order_axis_weights(deltay, dy),
         _zeroth_order_axis_weights(deltaz, dz),
     )
+
+
+def center_stencil(position, grid, spacing, shape_factor, active_axes, g):
+    """Cartesian C-node stencil on one tile, before folding the guards."""
+    points, offsets = [], []
+    for axis in range(3):
+        _, _, offset, stencil = prepare_particle_axis_stencil(
+            position[:, axis], grid[axis], grid[axis].size, shape_factor,
+            BC_ABSORBING, ghost_cells=True,
+        )
+        offsets.append(offset)
+        points.append(jnp.asarray(stencil))
+
+    shape = get_first_order_weights if shape_factor == 1 else get_second_order_weights
+    weights = shape(*offsets, *spacing)
+    return tuple(collapse_tiled_axis_stencil(
+        points[axis], jnp.asarray(weights[axis]), grid[axis].size, not active_axes[axis], g,
+    ) for axis in range(3))

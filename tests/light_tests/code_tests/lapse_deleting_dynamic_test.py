@@ -72,7 +72,7 @@ class LapseDeletingDynamicTests(LapseDeletingDynamicTestsFixtures, unittest.Test
             lapse=dynamic.bssn_parameters.state.lapse * .8)
         metric = build_bssn_metric(changed_state, static, dynamic)
         actual = rephase_pic_state(
-            particles, species, fields, metric, static, dynamic, synchronized_particles=common, 
+            particles, species, fields, metric, static, dynamic, synchronized_particles=common,
             punctures=dynamic.bssn_parameters.punctures)
         expected = rephase_pic_state(
             particles, species, fields, metric, static._replace(lapse_deleting=False), dynamic,

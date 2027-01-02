@@ -224,6 +224,20 @@ class TestInitializationFunctions(InitializationFunctionsFixtures, unittest.Test
                 initialize_simulation(config)
 
 
+    def test_cartoon_requires_one_outer_radius_and_no_inner_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            params = dict(solver="dynamic_metric", Nx=24, output_dir=directory)
+            metric = {"cartoon": "spherical"}
+            for grid in ({}, {"x_wind": 2.4, "x_max": 2.4}, {"x_wind": 2.4, "x_max": 3.}):
+                with self.subTest(grid=grid), self.assertRaisesRegex(ValueError, "exactly one of x_wind or x_max"):
+                    initialize_simulation({"metric": metric, "simulation_parameters": params, "dynamic_parameters": grid})
+
+            for key in ("x_wind", "x_max"):
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "x_min"):
+                    initialize_simulation({"metric": metric, "simulation_parameters": {**params, key: 2.4, "x_min": .05}})
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "positive outer radius"):
+                    initialize_simulation({"metric": metric, "simulation_parameters": {**params, key: 0.}})
+
     def test_initialize_simulation_rejects_unknown_solver(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             config = {

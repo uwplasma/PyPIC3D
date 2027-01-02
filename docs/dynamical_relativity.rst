@@ -63,8 +63,13 @@ The ``gauge`` setting selects the lapse slicing condition.
      + \beta^{i}\partial_i\alpha.
 
 Set ``gauge = "cosmological"`` in ``[metric]`` to select JAX_BSSN gauge 2.
-At each Runge--Kutta stage, JAX_BSSN computes :math:`\bar K` as the proper-volume
-mean of :math:`K` over the full domain, including all owned nodes in tiled runs.
+At each Runge--Kutta stage, :math:`\bar K` is the proper-volume mean of
+:math:`K` over the full domain, including all owned nodes in tiled runs.
+For spherical Cartoon, PyPIC3D averages over the physical radial shells
+before reconstructing Cartesian support. Each shell contributes its
+coordinate volume :math:`4\pi(r_{\rm out}^3-r_{\rm in}^3)/3` times
+:math:`\sqrt{\det\tilde\gamma}/W^3` using the stage metric and the
+JAX_BSSN floor for :math:`W`. Parity ghosts carry no volume.
 Spatially uniform :math:`K` therefore gives zero bulk slicing source.
 
 The shift uses a single-variable Gamma driver:
@@ -252,6 +257,38 @@ fields are physical contravariant D/B at native Yee sites, and initial particle
 momentum is covariant :math:`u_i` at the position time. Initialization performs
 densitization and the leapfrog offset once.
 
+Spherical Cartoon grid
+~~~~~~~~~~~~~~~~~~~~~~
+
+With ``solver = "dynamic_metric"``, omit ``cartoon`` for Cartesian evolution
+(Python default ``None``). Set ``cartoon = "spherical"`` in ``[metric]`` for the
+spherical Cartoon runner. When this is the only key in the table, the
+initial geometry defaults to flat spacetime unless supplied separately.
+For file-based initial data, add the key to the existing ``[metric]`` table.
+
+For spherical Cartoon, specify exactly one of ``x_wind`` or
+``x_max`` as the outer face radius :math:`R_{\max}`. Omit ``x_min``.
+Parity across the origin fixes the inner face at :math:`r=0` and the first
+cell center at :math:`\Delta r/2`, where :math:`\Delta r = R_{\max}/N_x`.
+
+.. code-block:: toml
+
+   [simulation_parameters]
+   solver = "dynamic_metric"
+   Nx = 24
+   x_max = 2.4
+
+   [metric]
+   cartoon = "spherical"
+
+Replacing ``x_max = 2.4`` with ``x_wind = 2.4`` gives the same grid.
+The radial centers run from 0.05 to 2.35, and the transverse support
+uses the same spacing of 0.1.
+
+Initial histograms and openPMD particle dumps show the surviving shells
+on the positive x axis. Both use the rotated momenta at :math:`t=0`,
+before the leapfrog offset, whether or not ``lapse_deleting`` is enabled.
+
 Diagnostics
 -----------
 
@@ -263,7 +300,10 @@ Constraint norms are computed from synchronized common-time sources, printed at
 
 The electromagnetic constraints --- the densitized Gauss residual
 :math:`\nabla\cdot D-4\pi\rho` and :math:`\nabla\cdot B` --- are reported
-alongside them, using the retained synchronized ``B``.
+alongside them, using the retained synchronized ``B``. In spherical Cartoon,
+``gauss_max.txt`` records the largest absolute local Gauss residual on the
+physical shells. The electric flux uses the radial faces and the source
+includes active shells and captured charge.
 
 
 A generalization of the work energy theorem in curved spacetime is 
@@ -281,9 +321,29 @@ equation 39 of Chabonov et al. 2021).
 
 
 
-Particle deletion inside horizons
----------------------------------
+Puncture detection and charge transfer
+---------------------------------------
 
-``lapse_deleting = true`` deactivates particles where the interpolated lapse
-falls below ``lapse_threshold`` (default ``0.1``). Both PIC half-steps apply the
-static-GR checks. See :doc:`particles` for configuration.
+With ``lapse_deleting = true``, a puncture can form where
+:math:`\alpha < \mathtt{lapse\_threshold}` and :math:`\partial_i\beta^i > 0`.
+A zero shift cannot trigger detection. Once detected, a puncture persists
+through a lapse rebound. Cartesian punctures move with :math:`-\beta^i`
+and use up to ``max_punctures`` slots (default 16) on one tile and one device.
+
+Spherical Cartoon enforces one slot fixed at the origin. Detection uses the
+first physical center at :math:`r = \Delta r/2` and the reconstructed Cartesian
+shift. The transverse derivatives supply the :math:`2\beta^r/r` term in
+:math:`\partial_r\beta^r + 2\beta^r/r`.
+
+Detection runs at startup, after preparing the gauge for the first PIC
+half-step, and after the second half-step. Capture occurs at startup and
+before and after each push when particle and puncture share a CIC or TSC
+anchor. A puncture first detected at the end of a step can capture in the
+next interval. Metric rephasing preserves the particle mask.
+
+At startup the code corrects the initial displacement field once for the
+change in charge distribution. During evolution the last Esirkepov trajectory
+ends at the puncture. Previously captured charge contributes its own motion
+current only when the puncture moves. The charge density in Gauss's law and
+field output includes both surviving particles and punctures. See
+:doc:`particles` for configuration.

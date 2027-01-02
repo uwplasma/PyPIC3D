@@ -87,17 +87,23 @@ def check_puncture_status(punctures):
         raise RuntimeError("Puncture capacity exceeded; increase max_punctures")
 
 
-def initialize_punctures(state, static, dynamic, punctures=None):
-    """Allocate fixed slots before JIT and seed them with the upstream detector."""
+def initialize_punctures(state, static, dynamic, punctures=None, *, metric=None):
+    """Seed fixed slots before JIT. Cartoon uses the reconstructed Yee metric."""
     from JAX_BSSN.utilities import identify_punctures
 
     validate_puncture_setup(static, dynamic)
+    if static.cartoon == "spherical":
+        if punctures is None:
+            zero = jnp.zeros(1, dtype=state.lapse.dtype)
+            punctures = Punctures(zero, jnp.zeros((1, 3), zero.dtype), jnp.zeros(1, bool))
+        elif punctures.active.shape != (1,) or bool(jnp.any(punctures.position != 0.)):
+            raise ValueError("Spherical Cartoon requires one stationary puncture at the origin")
     if punctures is not None:
         charge = jnp.where(punctures.active, punctures.charge, 0.)
         position = jnp.where(punctures.active[:, None], punctures.position, 0.)
         position = wrap_puncture_positions(position, static, dynamic)
         punctures = punctures._replace(charge=charge, position=position)
-        return discover_punctures(punctures, state, static, dynamic)
+        return discover_punctures(punctures, state, static, dynamic, metric=metric)
     capacity = static.max_punctures
     positions, count = identify_punctures(
         _detector_state(state, static), static.lapse_threshold,
@@ -108,7 +114,7 @@ def initialize_punctures(state, static, dynamic, punctures=None):
                      count > capacity)
 
 
-def discover_punctures(punctures, state, static, dynamic):
+def discover_punctures(punctures, state, static, dynamic, *, metric=None):
     """Add unrepresented regions without snapping or removing existing tracks.
 
     The upstream region labels keep a moving minimum inside an existing region
@@ -117,6 +123,17 @@ def discover_punctures(punctures, state, static, dynamic):
     regions remain eligible for discovery. Disappearing and coalescing regions
     retain their slots.
     """
+    if static.cartoon == "spherical":
+        from JAX_BSSN.evolution.derivatives import divergence_3d
+
+        # Sample the first physical C node. The compact BSSN ray alone lacks
+        # the transverse derivatives of the shift, already reconstructed here.
+        g = static.guard_cells
+        shift = metric.center.shift[0, 0, 0, :2*g+1]
+        div_beta = divergence_3d(jnp.moveaxis(shift, -1, 0), dynamic.dx)[g, g, g]
+        detected = (state.lapse[g, 0, 0] < static.lapse_threshold) & (div_beta > 0.)
+        return punctures._replace(active=punctures.active | detected)
+
     from JAX_BSSN.utilities import puncture_regions
 
     state = _detector_state(state, static)
@@ -204,6 +221,8 @@ def capture_particles(particles, species, static, dynamic, punctures):
     the updated signed charges, and owner indices (-1 for retained particles).
     The caller retains the original activity for the final endpoint deposit.
     """
+    spherical = static.cartoon == "spherical"
+    radial_origin = static.guard_cells if spherical else None
     valid = punctures.active & jnp.all(jnp.isfinite(punctures.position), axis=-1)
     position = jnp.where(particles.active[..., None], particles.x, 0.)
     owners = jnp.where(valid[:, None], punctures.position, 0.)
@@ -217,8 +236,10 @@ def capture_particles(particles, species, static, dynamic, punctures):
             distance = distance.at[..., axis].set(0.)
             continue
         grid = dynamic.grids.tiled_center_grid[axis][0, 0, 0]
-        cell = compute_particle_anchor(wrapped[..., axis], grid, static.shape_factor)
-        owner_cell = compute_particle_anchor(wrapped_owners[:, axis], grid, static.shape_factor)
+        cell = compute_particle_anchor(wrapped[..., axis], grid, static.shape_factor,
+                                       radial_origin=radial_origin)
+        owner_cell = compute_particle_anchor(wrapped_owners[:, axis], grid, static.shape_factor,
+                                             radial_origin=radial_origin)
         if static.boundary_conditions[axis] == 0:
             cell = jnp.mod(cell, static.tile_shape[axis])
             owner_cell = jnp.mod(owner_cell, static.tile_shape[axis])
@@ -230,16 +251,24 @@ def capture_particles(particles, species, static, dynamic, punctures):
     # argmin selects the first slot when eligible owners are equidistant.
     owner = jnp.argmin(jnp.where(same_cell, jnp.sum(distance**2, axis=-1), jnp.inf), axis=-1)
     captured = particles.active & jnp.any(same_cell, axis=-1)
+    if spherical:
+        from PyPIC3D.relativity.spherical_symmetry import finite_shells
+        # A failed orbit must remain visible to the displacement diagnostics.
+        captured &= finite_shells(particles)
     charge = jnp.where(captured, (species.charge * species.weight)[None, None, None, :, None], 0.)
     added_charge = jnp.zeros_like(punctures.charge).at[owner.ravel()].add(charge.ravel())
     punctures = punctures._replace(charge=punctures.charge + added_charge)
 
-    # Keep the trajectory contiguous across a periodic seam before deposition.
-    center = jnp.mean(jnp.asarray(grid_domain_bounds(dynamic)), axis=1)
-    displacement = owners[owner] - position
-    displacement = wrap_puncture_positions(displacement + center, static, dynamic) - center
+    # Use the exact origin for Cartoon. On periodic grids deposit to the
+    # nearest image so the trajectory stays contiguous across a seam.
+    endpoint = owners[owner]
+    if not spherical:
+        center = jnp.mean(jnp.asarray(grid_domain_bounds(dynamic)), axis=1)
+        displacement = endpoint - position
+        displacement = wrap_puncture_positions(displacement + center, static, dynamic) - center
+        endpoint = position + displacement
     particles = particles._replace(
-        x=jnp.where(captured[..., None], position + displacement, particles.x),
+        x=jnp.where(captured[..., None], endpoint, particles.x),
         active=particles.active & ~captured)
     return particles, punctures, jnp.where(captured, owner, -1)
 

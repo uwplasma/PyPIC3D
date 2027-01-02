@@ -24,7 +24,7 @@ Runnable examples live under ``demos/``, grouped into five families by solver:
      - Blandford-Znajek monopole, Kerr orbits, Wald/Meissner
    * - ``demos/dynamical_relativity/``
      - ``dynamic_metric``
-     - OS collapse, charged stellar collapse, relativistic two-stream
+     - OS collapse, charged stellar collapse, spherical Cartoon collapse, relativistic two-stream
 
 
 Standard Yee
@@ -243,14 +243,13 @@ carries its own ``[physics]`` and ``[grid]`` tables rather than the usual
 Dynamical Relativity
 --------------------
 
-These use ``solver = "dynamic_metric"`` and require ``JAX_BSSN``:
+Both the Cartesian and spherical Cartoon solvers require ``JAX_BSSN``.
 
 .. code-block:: bash
 
    pip install -e '.[relativity]'
 
-Each demo builds its geometry first with ``initial_metric.py``, then its
-particles with ``initial_data.py``, then runs. See
+Run the initialization scripts listed for each demo before starting PyPIC3D. See
 :doc:`dynamical_relativity` for the ``[metric]`` table these configurations
 use.
 
@@ -290,6 +289,73 @@ iteration and a Robin outer condition, rather than starting flat.
    python initial_data.py
    PyPIC3D --config charged_star.toml
    python plot_analytical_comparison.py
+
+
+Spherically Symmetric Charged Collapse
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The spherical Cartoon solver evolves 108,000 charged dust shells on 4,000
+radial cells to ``t/M = 80``. Initially the ADM mass is one, ``Q/M = 0.2``
+and the surface areal radius is ``10 M``. The Newton–GMRES initial solve
+matches two exterior conformal-factor values to Reissner–Nordström data.
+The reported interior Hamiltonian norm excludes the last row, which is
+replaced by the matching condition and reported separately. The evolution
+uses ordinary 1+log slicing and a Sommerfeld outer boundary.
+
+At each trial geometry, the initializer deposits the charge in each
+shell and sums outward from zero enclosed charge at the origin. At each
+positive radial face it sets :math:`r^2\mathcal{D}^x = Q_{\rm enclosed}`,
+where :math:`\mathcal{D}^x` is the densitized displacement. The trial
+field contributes to the Hamiltonian constraint through its electric energy.
+
+.. code-block:: bash
+
+   cd demos/dynamical_relativity/spherically_symmetric_charge_collapse
+   python initial_data.py
+   PyPIC3D --config charged_star.toml
+   python plot_analytical_comparison.py
+
+This demo enables ``lapse_deleting`` and uses Esirkepov current. Without
+capture, spherical runs default to ``GR_direct_deposition``. The shared
+Cartesian kernel deposits the trajectory current. Cartoon converts it to
+a charge rate through each spherical face and divides by the face area.
+Cartoon keeps the deposited radial current on the ray and uses spherical
+interpolation to fill the transverse Yee faces. The physical motion is
+limited to one cell along each Cartesian axis and in radius per PIC half-step.
+
+The central puncture forms when the first physical center has low lapse
+and positive shift divergence. A shell sharing its deposition anchor
+transfers its signed charge to the origin. The initial particle dump and
+step-zero diagnostics include the effects of startup capture. The dump
+contains only survivors. Changes in net puncture charge between snapshots
+400 steps apart only bracket capture. Opposite signs can cancel.
+
+The comparison saves two maximum charge errors in ``diagnostics.json``.
+Each must be at most :math:`2\times10^{-12}`.
+
+* At each snapshot, compare active plus puncture plus escaped charge with
+  the signed initial charge.
+* For each shell, measure its change in charge plus the net outward charge
+  transported through its faces (``shell_charge_error_max.txt``).
+
+The driver records the larger shell error over the two PIC half-steps at
+every step. At each snapshot, ``gauss_max.txt`` records the maximum absolute
+value of the local spherical Gauss residual
+
+.. math::
+
+   G_i = \frac{4\pi}{\Delta V_i}
+         \left[ (r^2\mathcal{D}^x)_{i+1/2} - (r^2\mathcal{D}^x)_{i-1/2} - Q_i \right].
+
+Here :math:`Q_i` includes captured charge deposited in the shell and
+:math:`\Delta V_i` is its coordinate volume. The comparison reports the
+peak, final and capture interval values without a cutoff on finite Gauss
+residuals. Earlier versions used Cartesian divergence for ``gauss_max``,
+so those values are not directly comparable.
+
+The comparison requires a resolved final apparent horizon and
+reports the exterior metric error for ``R >= 3 M`` alongside late-time drift.
+The Reissner–Nordström comparison assumes a stationary exterior.
 
 
 Fully Relativistic Two-Stream

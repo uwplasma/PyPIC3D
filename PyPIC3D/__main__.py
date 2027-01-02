@@ -12,10 +12,12 @@ from PyPIC3D.diagnostics.simulation_output import (
     open_simulation_output,
     write_simulation_output,
     write_scalar_diagnostics,
+    write_cartoon_diagnostics,
     write_work_energy_tracker,
     simulation_energy_components,
     print_energy,
 )
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 from PyPIC3D.utilities.toml_helpers import (
     dump_parameters_to_toml,
     load_config_file,
@@ -76,6 +78,7 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
     output_dir = static_parameters.output_dir
     static_metric = static_parameters.solver == "static_metric"
     dynamic_metric = static_parameters.solver == "dynamic_metric"
+    cartoon = static_parameters.cartoon == "spherical"
     gr_metric = static_metric or dynamic_metric
     work_energy_theorem = dynamic_metric and static_parameters.gr_work_energy_theorem
 
@@ -96,6 +99,8 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
         injection = {} if pair_injector is None else dict(
             pair_injector=pair_injector, injection_key=key, step=step,
             injection_interval_steps=injection_interval_steps)
+        if cartoon:
+            injection["return_diagnostics"] = True
         return loop(
             particles,
             species_config,
@@ -111,15 +116,24 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
         initial_energy = sum(simulation_energy_components(
             particles, species_config, fields, static_parameters, dynamic_parameters))
 
+    def check_overflow():
+        if dynamic_metric and static_parameters.lapse_deleting:
+            from PyPIC3D.relativity.punctures import check_puncture_status
+
+            check_puncture_status(dynamic_parameters.bssn_parameters.punctures)
+        _raise_if_tiled_particles_overflowed(fields)
+
     matched_gr = gr_metric and static_parameters.current_filter != "none"
     # A common-time final snapshot is needed when the work-energy budget writes its
     # endpoint at t = Nt, and for filtered GR qualification.
-    final_endpoint = work_energy_theorem or matched_gr
+    final_endpoint = work_energy_theorem or matched_gr or cartoon
+    cartoon_samples = []
+    plotting_interval = plotting_parameters["plotting_interval"]
     iterations = Nt + int(final_endpoint)
     steps = CheckpointSteps(start_step, iterations, enabled=enabled)
     with steps, open_simulation_output(static_parameters, dynamic_parameters, plotting_parameters) as writers:
         for t in tqdm(steps, initial=start_step, total=iterations, disable=jax.process_index() != 0):
-            if t % plotting_parameters["plotting_interval"] == 0 or (final_endpoint and t == Nt):
+            if t % plotting_interval == 0 or (final_endpoint and t == Nt):
                 write_scalar_diagnostics(particles, species_config, fields, static_parameters,
                                          dynamic_parameters, t, initial_energy)
                 write_simulation_output(particles, species_config, fields, static_parameters,
@@ -137,11 +151,16 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                 t,
             )
             if dynamic_metric:
-                particles, fields, dynamic_parameters = result
-                if static_parameters.lapse_deleting:
-                    from PyPIC3D.relativity.punctures import check_puncture_status
+                particles, fields, dynamic_parameters = result[:3]
+                if cartoon:
+                    # Keep every step on device until output, bounding memory for sparse snapshots.
+                    bssn_time = dynamic_parameters.bssn_parameters.time
+                    cartoon_samples.append((bssn_time, result[3]))
+                    step = t + 1
+                    if step % plotting_interval == 0 or step == Nt or len(cartoon_samples) == 1024:
+                        write_cartoon_diagnostics(cartoon_samples, step, output_dir)
+                        cartoon_samples.clear()
 
-                    check_puncture_status(dynamic_parameters.bssn_parameters.punctures)
             elif pair_injector is None:
                 particles, fields = result
             else:
@@ -153,7 +172,10 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                         f"Pair injection capacity/species failure at step {t}: "
                         f"requested={requested}, inserted={inserted}, "
                         f"rejected={rejected}")
-            _raise_if_tiled_particles_overflowed(fields)
+
+            # Both overflow flags persist across steps, so check them at each Cartoon flush.
+            if not cartoon_samples:
+                check_overflow()
             if work_energy_theorem and t == 0:
                 # The first step establishes its baseline after applying any
                 # prescribed geometry callbacks and aligning the PIC history.
@@ -162,6 +184,9 @@ def run_PyPIC3D(config_file, *, pair_injector=None, injection_key=None,
                     baseline_tracker(dynamic_parameters.work_energy_tracker), output_dir)
 
         if steps.cancelled:
+            if cartoon_samples:
+                write_cartoon_diagnostics(cartoon_samples, steps.next_step, output_dir)
+                check_overflow()
             block_until_ready((particles, fields, dynamic_parameters))
         elif work_energy_theorem:
             # The loop writes before advancing; its final endpoint has not
@@ -226,7 +251,7 @@ def main():
     ) = block_until_ready(run_PyPIC3D(toml_file, restart=args.restart, _cli_stats=stats))
     end = time.monotonic()
 
-    if static_parameters.solver not in ("static_metric", "dynamic_metric"):
+    if static_parameters.solver not in GR_METRIC_SOLVERS:
         energies = simulation_energy_components(particles, species_config, fields,
                                                 static_parameters, dynamic_parameters)
         print_energy("Final", energies, dark_matter=static_parameters.solver == "dark_matter_yee")

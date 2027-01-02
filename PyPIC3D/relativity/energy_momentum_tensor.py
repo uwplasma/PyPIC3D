@@ -17,11 +17,7 @@ import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
 from PyPIC3D.boundary_conditions.ghost_cells import BC_TYPE_PARTICLE, fold_tiled_ghost_cells
-from PyPIC3D.boundary_conditions.grid_and_stencil import (
-    collapse_tiled_axis_stencil,
-    prepare_particle_axis_stencil,
-)
-from PyPIC3D.deposition.shapes import get_first_order_weights, get_second_order_weights
+from PyPIC3D.deposition.shapes import center_stencil
 from PyPIC3D.particles.particle_batching import (
     loop_particle_batches,
     particle_batch_indices,
@@ -127,14 +123,21 @@ def compute_particle_energy_momentum(
         rho = jnp.zeros_like(template)
         return rho, jnp.zeros((3,) + rho.shape, rho.dtype), jnp.zeros((3, 3) + rho.shape, rho.dtype)
 
+    spherical = static_parameters.cartoon == "spherical"
+    if spherical:
+        from PyPIC3D.relativity.spherical_symmetry import (
+            compact_field, radial_metric_grid, shell_integrals, shell_volumes,
+        )
+
     g = int(static_parameters.guard_cells)
     tile_shape = tuple(int(width) for width in static_parameters.tile_shape)
     local_shape = tuple(width + 2 * g for width in tile_shape)
     tile_counts = particles.active.shape[:3]
     active_axes = particle_active_axes(tile_counts, tile_shape)
     spacing = (dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz)
-    cell_volume = dynamic_parameters.dx * dynamic_parameters.dy * dynamic_parameters.dz
-    weighted_mass = species_config.mass * species_config.weight / cell_volume
+    weighted_mass = species_config.mass * species_config.weight
+    if not spherical:
+        weighted_mass = weighted_mass / (dynamic_parameters.dx * dynamic_parameters.dy * dynamic_parameters.dz)
     tiled_grid = dynamic_parameters.grids.tiled_center_grid
     stress_indices = ((0, 0), (0, 1), (0, 2), (1, 1), (1, 2), (2, 2))
     particle_center = particle_metric(metric, static_parameters, dynamic_parameters)
@@ -143,7 +146,15 @@ def compute_particle_energy_momentum(
         capacity, batch_size, active_indices, n_active = prepare_particle_batches(
             active_tile, static_parameters.particle_batch_size,
         )
-        moments = jnp.zeros((10,) + local_shape, dtype=u_tile.dtype)
+        if spherical:
+            nr, dx = tile_shape[0], spacing[0]
+            moments = jnp.zeros((4, nr), dtype=dx.dtype)
+            sample_metric, sample_grid = radial_metric_grid(tile_metric, grid, g)
+            inactive_indices = (g, 0, 0)
+        else:
+            moments = jnp.zeros((10,) + local_shape, dtype=u_tile.dtype)
+            sample_metric, sample_grid = tile_metric, grid
+            inactive_indices = (g, g, g)
         if capacity == 0:
             return moments
 
@@ -158,32 +169,32 @@ def compute_particle_energy_momentum(
             position = safe_inactive_positions(x[indices], valid, grid, active_axes, g)
             u_cov = jnp.where(valid[:, None], u[indices], 0.0)
             sampled = interpolate_metric(
-                tile_metric, position, grid, static_parameters.metric,
-                active_axes, (g, g, g), derivatives=False,
+                sample_metric, position, sample_grid, static_parameters.metric,
+                active_axes, inactive_indices, derivatives=False,
             )
             Gamma = covariant_lorentz_factor(u_cov, sampled.gamma_inv)
             mass = jnp.where(valid, weighted_mass[indices // slots_per_species], 0.0)
+
+            if spherical:
+                # Average the two tangential stresses before depositing. Only
+                # radial momentum changes sign under reflection at the origin.
+                r = position[:, 0]
+                ur, uy, uz = u_cov.T
+                even = jnp.stack((mass*Gamma, mass*ur**2/Gamma,
+                                  mass*(uy**2 + uz**2)/(2*Gamma)))
+                order = static_parameters.shape_factor
+                return moments + jnp.vstack((
+                    shell_integrals(r, even, nr, dx, order),
+                    shell_integrals(r, mass*ur, nr, dx, order, parity=-1.),
+                ))
+
             particle_moments = jnp.stack((
                 Gamma, u_cov[:, 0], u_cov[:, 1], u_cov[:, 2],
                 *(u_cov[:, i] * u_cov[:, j] / Gamma for i, j in stress_indices),
             )) * mass[None, :]
 
-            points, offsets = [], []
-            for axis in range(3):
-                _, _, offset, stencil = prepare_particle_axis_stencil(
-                    position[:, axis], grid[axis], local_shape[axis],
-                    static_parameters.shape_factor, 2,
-                    wind=tile_shape[axis] * spacing[axis], ghost_cells=True,
-                )
-                offsets.append(offset)
-                points.append(jnp.asarray(stencil))
-            weights = (get_first_order_weights if static_parameters.shape_factor == 1
-                       else get_second_order_weights)(*offsets, *spacing)
-            collapsed = tuple(collapse_tiled_axis_stencil(
-                points[axis], jnp.asarray(weights[axis]), local_shape[axis],
-                not active_axes[axis], g,
-            ) for axis in range(3))
-            (ix, wx), (iy, wy), (iz, wz) = collapsed
+            (ix, wx), (iy, wy), (iz, wz) = center_stencil(
+                position, grid, spacing, static_parameters.shape_factor, active_axes, g)
 
             for i in range(ix.shape[0]):
                 for j in range(iy.shape[0]):
@@ -212,6 +223,17 @@ def compute_particle_energy_momentum(
         in_specs=(layout, layout, layout, layout, layout, P(), P()), out_specs=layout)(
             particles.x, particles.u, particles.active, tiled_grid, particle_center, weighted_mass, spacing)
     moments = jnp.moveaxis(moments, 3, 0)
+
+    if spherical:
+        # Shell integrals are still extensive. Use the destination stage metric once.
+        nr = tile_shape[0]
+        proper_volume = shell_volumes(nr, spacing[0]) * metric.center.sqrt_gamma[0, 0, 0, g:g+nr, g, g]
+        rho, Srr, Stt, Sr = moments[:, 0, 0, 0] / proper_volume
+        zero = jnp.zeros_like(rho)
+        momentum = jnp.stack((Sr, zero, zero))
+        stress = jnp.stack((jnp.stack((Srr, zero, zero)),
+                            jnp.stack((zero, Stt, zero)), jnp.stack((zero, zero, Stt))))
+        return compact_field(rho), compact_field(momentum), compact_field(stress)
 
     # All ten moments live on C nodes. A tensor component is odd at a wall
     # exactly when that wall normal occurs an odd number of times in its indices.

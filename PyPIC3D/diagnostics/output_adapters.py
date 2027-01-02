@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 
 from PyPIC3D.relativity.field_state import physical_fields, physical_vector, synchronized_physical_fields
-from PyPIC3D.deposition.rho import compute_rho
+from PyPIC3D.diagnostics.static_metric import total_charge_density
 from PyPIC3D.diagnostics.fluid_quantities import compute_velocity_field
 from PyPIC3D.particles.particle_class import TiledParticles
 from PyPIC3D.utilities.grids import grid_domain_bounds
@@ -181,6 +181,15 @@ def build_field_output_map(
 
         state = dynamic_parameters.bssn_parameters.state
         transfer = crop_bssn_halos if state.conformal_factor.ndim == 6 else bssn_to_tiles
+        if static_parameters.cartoon == "spherical":
+            from PyPIC3D.relativity.spherical_symmetry import reconstruct_field
+            axes = tuple(axis[0, 0, 0] for axis in dynamic_parameters.grids.tiled_center_grid)
+            x, y, z = axes[0][:, None, None], axes[1][None, :, None], axes[2][None, None, :]
+            state = state._replace(**{
+                name: reconstruct_field(getattr(state, name), x, y, z, dynamic_parameters.dx,
+                                        1. if name in ("conformal_factor", "lapse", "conformal_metric") else 0.)
+                for name in state._fields})
+            transfer = lambda value, static: value[None, None, None]
         for name in ("conformal_factor", "trace_K", "lapse"):
             field_map[name] = transfer(getattr(state, name), static_parameters)
         for name in ("conformal_connection", "shift"):
@@ -199,7 +208,7 @@ def build_field_output_map(
         field_map.update(dark_E=dark_E, dark_A=dark_A, dark_phi=dark_phi, dark_B=dark_B)
 
     if include_charge_density:
-        field_map["rho"] = compute_rho(
+        field_map["rho"] = total_charge_density(
             particles,
             species_config,
             rho,
@@ -207,15 +216,6 @@ def build_field_output_map(
             dynamic_parameters,
         )
         if dynamic_metric:
-            if static_parameters.lapse_deleting:
-                from PyPIC3D.relativity.punctures import puncture_charge_density
-
-                # Combine the matched coordinate densities before converting
-                # once to physical density, as in the runtime Gauss source.
-                field_map["rho"] = field_map["rho"] + puncture_charge_density(
-                    dynamic_parameters.bssn_parameters.punctures, rho,
-                    static_parameters, dynamic_parameters,
-                )
             field_map["rho"] = field_map["rho"] / fields[6].center.sqrt_gamma
 
     if include_fluid_velocity:

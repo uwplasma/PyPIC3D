@@ -55,12 +55,14 @@ def print_stats(static_parameters, dynamic_parameters):
     dz = dynamic_parameters.dz
     dt = dynamic_parameters.dt
     x_bounds, y_bounds, z_bounds = grid_domain_bounds(dynamic_parameters)
+    if static_parameters.cartoon == "spherical":
+        x_bounds = (0., dynamic_parameters.Nx*dx)
     x_wind = grid_axis_width(dynamic_parameters.grids.center[0])
     y_wind = grid_axis_width(dynamic_parameters.grids.center[1])
     z_wind = grid_axis_width(dynamic_parameters.grids.center[2])
     t_wind = Nt*dt
-    time_unit = 'code units' if static_parameters.solver == 'dynamic_metric' else 's'
-    length_unit = 'code units' if static_parameters.solver == 'dynamic_metric' else 'm'
+    time_unit = 'code units' if static_parameters.solver == "dynamic_metric" else 's'
+    length_unit = 'code units' if static_parameters.solver == "dynamic_metric" else 'm'
     print(f'\ntime window: {t_wind} {time_unit} with {Nt} time steps of {dt} {time_unit}')
     print(f'x window: {x_wind} {length_unit} [{x_bounds[0]}, {x_bounds[1]}] with dx: {dx} {length_unit}')
     print(f'y window: {y_wind} {length_unit} [{y_bounds[0]}, {y_bounds[1]}] with dy: {dy} {length_unit}')

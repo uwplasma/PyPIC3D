@@ -25,6 +25,8 @@ def time_loop_static_metric(
     return_diagnostics=False,
     current_transform=None,
     *,
+    return_displacement=False,
+    return_escaped_charge=False,
     absorber=None,
     pair_injector=None,
     injection_key=None,
@@ -56,6 +58,7 @@ def time_loop_static_metric(
     For dynamical lapse deletion, ``punctures`` appends the updated tracker to
     the usual outputs. Captured particles deposit their final trajectory
     directly to the puncture endpoint before their slots become inactive.
+    Optional escaped charge and physical displacement follow the tracker.
     """
 
     if static_parameters.guard_cells < 2:
@@ -89,7 +92,10 @@ def time_loop_static_metric(
     # including particles captured before the push.
     particles_n = particles
 
+    spherical = static_parameters.cartoon == "spherical"
     tracking_punctures = static_parameters.solver == "dynamic_metric" and static_parameters.lapse_deleting
+    escaped_charge = 0.
+    max_cell_displacement = jnp.array(0.)
     if tracking_punctures:
         from PyPIC3D.relativity.punctures import (
             capture_particles, puncture_current, wrap_puncture_positions,
@@ -101,10 +107,10 @@ def time_loop_static_metric(
         puncture_start = punctures
         particles, punctures, start_owner = capture_particles(
             particles, species_config, static_parameters, dynamic_parameters, punctures)
-        endpoint = punctures.time_evolve(metric, static_parameters, dynamic_parameters)
+        endpoint = punctures if spherical else punctures.time_evolve(metric, static_parameters, dynamic_parameters)
         # Pre-push captures follow their owner's full interval displacement.
         capture_position = particles.x + (endpoint.position - punctures.position)[jnp.maximum(start_owner, 0)]
-    else:
+    elif static_parameters.lapse_deleting:
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
         particles_n = particles
     # Capture before gathering forces; retain the preceding physical current.
@@ -136,7 +142,30 @@ def time_loop_static_metric(
             static_parameters, dynamic_parameters,
         )
 
-        # CFL diagnostics describe the physical push, before endpoint capture.
+        # Measure the physical push, before folding or moving a capture endpoint.
+        if return_displacement or return_diagnostics:
+            spacing = jnp.array((dynamic_parameters.dx, dynamic_parameters.dy, dynamic_parameters.dz))
+            displacement = jnp.abs(particles.x - diagnostic_start.x) / spacing
+            max_cell_displacement = jnp.max(jnp.where(diagnostic_start.active[..., None], displacement, 0.))
+
+        if spherical:
+            from PyPIC3D.relativity.spherical_symmetry import (
+                finite_shells, fold_particles, particle_boundary, shell_charge, shell_current,
+            )
+            particles = fold_particles(particles)
+            if return_displacement or return_diagnostics:
+                if static_parameters.current_deposition == "esirkepov":
+                    # A diagonal push can move farther in radius than along any one axis.
+                    dr = jnp.abs(particles.x[..., 0] - diagnostic_start.x[..., 0])
+                    radial = jnp.max(jnp.where(diagnostic_start.active, dr / dynamic_parameters.dx, 0.))
+                    max_cell_displacement = jnp.maximum(max_cell_displacement, radial)
+                invalid = jnp.any(diagnostic_start.active & ~finite_shells(particles))
+                max_cell_displacement = jnp.where(invalid, jnp.nan, max_cell_displacement)
+            # Keep the outer endpoints for deposition, then retire escaping slots.
+            bounded = particle_boundary(particles, static_parameters, dynamic_parameters)
+            escaped = particles.active & ~bounded.active
+            escaped_charge = shell_charge(escaped, species_config)
+
         diagnostic_end = particles
         deposition_particles = particles
         deposition_species = species_config
@@ -162,12 +191,20 @@ def time_loop_static_metric(
                 particles_n, deposition_particles, deposition_species, J_n_minushalf,
                 static_parameters, dynamic_parameters,
             )
-            J_n_plushalf = tuple(filter_gr_grid(
-                value, static_parameters, dynamic_parameters, tiled=True) for value in J_n_plushalf)
+            if spherical:
+                J_n_plushalf = shell_current(J_n_plushalf, diagnostic_end, escaped, species_config,
+                                            static_parameters, dynamic_parameters)
+            else:
+                J_n_plushalf = tuple(filter_gr_grid(
+                    value, static_parameters, dynamic_parameters, tiled=True) for value in J_n_plushalf)
         else:
-            centered_particles, centered_overflow = refresh_tiled_particle_tiles(
-                centered_particles, static_parameters, dynamic_parameters,
-            )
+            if spherical:
+                centered_particles = fold_particles(centered_particles)
+                centered_overflow = False
+            else:
+                centered_particles, centered_overflow = refresh_tiled_particle_tiles(
+                    centered_particles, static_parameters, dynamic_parameters,
+                )
             J_n_plushalf = GR_direct_deposition(
                 centered_particles, species_config, J_n_minushalf,
                 metric, static_parameters, dynamic_parameters,
@@ -186,8 +223,12 @@ def time_loop_static_metric(
     if return_diagnostics:
         boundary_diagnostics = step_diagnostics(diagnostic_start, diagnostic_end, J_n_plushalf, species_config,
                                                 static_parameters, dynamic_parameters)
+        boundary_diagnostics = boundary_diagnostics._replace(
+            invalid_push=boundary_diagnostics.invalid_push | ~(max_cell_displacement <= 1. + 1.e-12))
     fullstep_overflow = False
-    if particles.active.size:
+    if spherical and particles.active.size:
+        particles = particles._replace(active=particles.active & ~escaped)
+    elif particles.active.size:
         particles, fullstep_overflow = refresh_tiled_particle_tiles(
             particles,
             static_parameters,
@@ -199,7 +240,9 @@ def time_loop_static_metric(
     overflow = overflow_previous | centered_overflow | fullstep_overflow
     # apply boundaries and restore full-step tile ownership for the next push while preserving all overflow events
 
-    if tracking_punctures:
+    if tracking_punctures and spherical:
+        punctures = endpoint
+    elif tracking_punctures:
         source = puncture_current(puncture_start, endpoint, J_n_minushalf,
                                   static_parameters, dynamic_parameters)
         J_n_plushalf = tuple(a + b for a, b in zip(J_n_plushalf, source))
@@ -212,7 +255,7 @@ def time_loop_static_metric(
         D_n, B_n, metric)
     # compute the covariant electric field from the updated displacement and magnetic fields
     H_n = compute_covariant_H(
-        D_n, B_n, metric)
+        D_n, B_n, metric, cartoon=static_parameters.cartoon)
     # compute the covariant magnetic field from the updated displacement and magnetic fields
 
     B_n_plushalf = update_B(E_n, B_n_minushalf, metric, static_parameters, dynamic_parameters, dynamic_parameters.dt, absorber=b_absorber)
@@ -225,7 +268,7 @@ def time_loop_static_metric(
     # update the densitized displacement field using the updated magnetic field and current
 
     H_n_plushalf = compute_covariant_H(
-        D_n_plushalf, B_n_plushalf, metric)
+        D_n_plushalf, B_n_plushalf, metric, cartoon=static_parameters.cartoon)
     # compute the covariant magnetic field from the updated displacement and magnetic fields
 
     D_n_plusone = update_D(D_n, H_n_plushalf, J_n_plushalf, metric, static_parameters, dynamic_parameters, dynamic_parameters.dt, absorber=d_absorber)
@@ -251,4 +294,8 @@ def time_loop_static_metric(
     result = (particles, fields, boundary_diagnostics) if return_diagnostics else (particles, fields)
     if tracking_punctures:
         result += (punctures,)
+    if return_escaped_charge:
+        result += (escaped_charge,)
+    if return_displacement:
+        result += (max_cell_displacement,)
     return result + (injection_key, injection_counts) if pair_injector is not None else result

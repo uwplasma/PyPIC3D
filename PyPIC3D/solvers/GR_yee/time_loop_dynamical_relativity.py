@@ -28,7 +28,7 @@ __all__ = ["time_loop_dynamical_relativity"]
 
 def time_loop_dynamical_relativity(
     particles, species_config, fields, static_parameters, dynamic_parameters,
-    *, prescribed_gauge=None, gravity_boundary=None, source_filter="none",
+    *, prescribed_gauge=None, gravity_boundary=None, source_filter="none", return_diagnostics=False,
 ):
     """Advance PIC(h), BSSN(dt), PIC(h), with h=dt/2 and retained histories.
 
@@ -46,12 +46,16 @@ def time_loop_dynamical_relativity(
     BSSN is RK4; the coupled split scheme is second order in time.
     ``source_filter`` optionally smooths electrovacuum stress-energy at every
     RK stage, leaving native fields, geometry and staggering unchanged.
-    With lapse deletion, punctures follow dx/dt=-beta during each PIC half and
-    carry captured charge through the same endpoint-current Maxwell update.
+    ``return_diagnostics=True`` reports the largest displacement in cell units.
+    Each PIC half-step also reports the native continuity residual on Cartesian
+    grids or the shell charge error for spherical Esirkepov deposition.
+    Spherical Esirkepov checks both Cartesian and folded radial motion.
+    Cartesian punctures advect with -beta during each half-step. The Cartoon
+    puncture stays at the origin. Both receive charge at trajectory endpoints.
     """
     bssn = dynamic_parameters.bssn_parameters
     dt, time = dynamic_parameters.dt, bssn.time
-    tracking_punctures = static_parameters.solver == "dynamic_metric" and static_parameters.lapse_deleting
+    tracking_punctures = static_parameters.lapse_deleting
     punctures = bssn.punctures if tracking_punctures else None
     if tracking_punctures:
         from PyPIC3D.relativity.punctures import discover_punctures
@@ -59,6 +63,8 @@ def time_loop_dynamical_relativity(
         if punctures is None:
             raise ValueError("Initialize dynamical lapse deletion before evolving punctures")
     evolution_parameters = static_parameters.bssn_evolution_parameters
+    spherical = static_parameters.cartoon == "spherical"
+    shell_method = spherical and static_parameters.current_deposition == "esirkepov"
     tiled = bssn.state.conformal_factor.ndim == 6
     if tiled:
         from JAX_BSSN.parallel import (
@@ -83,21 +89,23 @@ def time_loop_dynamical_relativity(
         if prescribed_gauge is not None:
             lapse, shift, _, _ = prescribed_gauge(state, stage_time)
             state = state._replace(lapse=lapse, shift=shift)
+        if spherical:
+            from PyPIC3D.relativity.spherical_symmetry import prepare_state
+            return prepare_state(state)
         return enforce_algebraic_constraints(state)
 
     state = prepare_geometry(bssn.state, time)
-    if tracking_punctures:
-        punctures = discover_punctures(punctures, state, static_parameters, dynamic_parameters)
     # Usually this is the previously stored metric. Boundary/gauge callbacks
     # can change it, so align retained histories before the first PIC step.
     metric = build_bssn_metric(state, static_parameters, dynamic_parameters)
+    if tracking_punctures:
+        punctures = discover_punctures(punctures, state, static_parameters, dynamic_parameters, metric=metric)
+        bssn = bssn._replace(punctures=punctures)
+    dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn._replace(state=state))
     particles, fields = rephase_pic_state(
         particles, species_config, fields, metric, static_parameters, dynamic_parameters,
         punctures=punctures,
     )
-    if tracking_punctures:
-        dynamic_parameters = dynamic_parameters._replace(
-            bssn_parameters=bssn._replace(punctures=punctures))
 
     if static_parameters.gr_work_energy_theorem:
         from PyPIC3D.diagnostics.gr_work_energy_theorem import (
@@ -108,31 +116,49 @@ def time_loop_dynamical_relativity(
         # Later intervals retain their previous endpoint, including any error
         # from a discontinuous user callback rather than resetting the budget.
         def prepared_baseline(_):
-            prepared = dynamic_parameters._replace(
-                bssn_parameters=bssn._replace(
-                    state=state, punctures=punctures if tracking_punctures else bssn.punctures))
-            sample = sample_energy(particles, species_config, fields, static_parameters, prepared)
+            sample = sample_energy(particles, species_config, fields, static_parameters, dynamic_parameters)
             return start_tracker(sample, static_parameters.gr_work_energy_reference)
 
         tracker = jax.lax.cond(dynamic_parameters.work_energy_tracker.steps == 0,
                                prepared_baseline, lambda _: dynamic_parameters.work_energy_tracker, None)
 
-    # First PIC half-step with the initial metric. Retain the incoming
-    # history to reconstruct B at the new particle position time.
-    before = fields
-    previous_D, previous_B, _, half_dt, absorber = before[7]
-    pic_parameters = dynamic_parameters._replace(dt=half_dt)
-    pic_fields = before[:7] + ((previous_D, previous_B), before[8])
-    advanced = time_loop_static_metric(
-        particles, species_config, pic_fields, static_parameters, pic_parameters,
-        absorber=absorber, punctures=punctures,
-    )
-    particles, fields = advanced[:2]
-    if tracking_punctures:
-        punctures = advanced[2]
-    common_B = synchronized_magnetic_field(before, fields, static_parameters, pic_parameters)
-    history = (*fields[7], common_B, half_dt, absorber)
-    fields = fields[:7] + (history, fields[8])
+    def pic_half(particles, fields, dynamic):
+        # Keep the original endpoint charges and history for continuity and synchronized B.
+        b = dynamic.bssn_parameters
+        previous_D, previous_B, _, h, absorber = fields[7]
+        pic = dynamic._replace(dt=h)
+        pic_fields = fields[:7] + ((previous_D, previous_B), fields[8])
+        result = time_loop_static_metric(
+            particles, species_config, pic_fields, static_parameters, pic,
+            punctures=b.punctures, absorber=absorber, return_escaped_charge=spherical,
+            return_displacement=return_diagnostics)
+        after, advanced = result[:2]
+        if tracking_punctures:
+            b = b._replace(punctures=result[2])
+        if spherical:
+            escaped = result[3] if tracking_punctures else result[2]
+            b = b._replace(escaped_charge=b.escaped_charge + escaped)
+        dynamic = dynamic._replace(bssn_parameters=b)
+        common_B = synchronized_magnetic_field(fields, advanced, static_parameters, pic)
+        history = (*advanced[7], common_B, h, absorber)
+        advanced = advanced[:7] + (history, advanced[8])
+        if return_diagnostics:
+            error = None
+            if shell_method:
+                from PyPIC3D.diagnostics.static_metric import shell_continuity_error
+                error = shell_continuity_error(particles, after, advanced[2], species_config, static_parameters, pic, dynamic)
+            elif not spherical:
+                from PyPIC3D.diagnostics.static_metric import continuity_residual
+                residual = continuity_residual(particles, after, advanced[2], species_config, static_parameters, pic,
+                                               after_dynamic=dynamic)
+                g = static_parameters.guard_cells
+                error = jnp.max(jnp.abs(residual[..., g:-g, g:-g, g:-g]))
+            return after, advanced, dynamic, (result[-1], error)
+        return after, advanced, dynamic, ()
+
+    particles, fields, dynamic_parameters, first = pic_half(
+        particles, fields, dynamic_parameters)
+    bssn = dynamic_parameters.bssn_parameters
 
     midpoint_particles = synchronize_particles(
         particles, species_config, fields, static_parameters, dynamic_parameters,
@@ -145,7 +171,10 @@ def time_loop_dynamical_relativity(
             static_parameters, dynamic_parameters,
             source_filter=source_filter,
         )
-        if tiled:
+        if spherical:
+            from PyPIC3D.relativity.spherical_symmetry import gravity_rhs as spherical_rhs
+            rhs = spherical_rhs(stage_state, evolution_parameters, rho, momentum, stress)
+        elif tiled:
             rhs = compute_tiled_bssn_rhs_with_matter(
                 stage_state, evolution_parameters, layout, rho, momentum, stress)
         else:
@@ -190,37 +219,34 @@ def time_loop_dynamical_relativity(
     )
 
     metric = build_bssn_metric(final_state, static_parameters, dynamic_parameters)
+    if spherical:
+        dynamic_parameters = dynamic_parameters._replace(
+            bssn_parameters=bssn._replace(state=final_state, time=time + dt))
     particles, fields = rephase_pic_state(
         particles, species_config, fields, metric, static_parameters, dynamic_parameters,
-        synchronized_particles=midpoint_particles, punctures=punctures,
+        synchronized_particles=midpoint_particles, punctures=bssn.punctures,
     )
 
     # Second PIC half-step with the updated metric and corrected histories.
-    before = fields
-    previous_D, previous_B, _, half_dt, absorber = before[7]
-    pic_parameters = dynamic_parameters._replace(dt=half_dt)
-    pic_fields = before[:7] + ((previous_D, previous_B), before[8])
-    advanced = time_loop_static_metric(
-        particles, species_config, pic_fields, static_parameters, pic_parameters,
-        absorber=absorber, punctures=punctures,
-    )
-    particles, fields = advanced[:2]
+    particles, fields, dynamic_parameters, second = pic_half(
+        particles, fields, dynamic_parameters)
+    # Compare punctures to the new geometry only once both are at t + dt.
+    bssn = dynamic_parameters.bssn_parameters._replace(state=final_state, time=time + dt)
     if tracking_punctures:
-        punctures = advanced[2]
-    common_B = synchronized_magnetic_field(before, fields, static_parameters, pic_parameters)
-    history = (*fields[7], common_B, half_dt, absorber)
-    fields = fields[:7] + (history, fields[8])
-    if tracking_punctures:
-        # Detection compares geometry and advected punctures at the same time;
-        # the intervening gravity solve leaves PIC positions at its midpoint.
-        punctures = discover_punctures(punctures, final_state, static_parameters, dynamic_parameters)
-    dynamic_parameters = dynamic_parameters._replace(
-        bssn_parameters=bssn._replace(
-            state=final_state, time=time + dt,
-            punctures=punctures if tracking_punctures else bssn.punctures),
-    )
+        punctures = discover_punctures(bssn.punctures, final_state, static_parameters, dynamic_parameters,
+                                       metric=metric)
+        bssn = bssn._replace(punctures=punctures)
+    dynamic_parameters = dynamic_parameters._replace(bssn_parameters=bssn)
     if static_parameters.gr_work_energy_theorem:
         sample = sample_energy(particles, species_config, fields, static_parameters, dynamic_parameters)
         dynamic_parameters = dynamic_parameters._replace(
             work_energy_tracker=advance_tracker(tracker, sample))
-    return particles, fields, dynamic_parameters
+    result = particles, fields, dynamic_parameters
+    if return_diagnostics:
+        diagnostics = dict(max_cell_displacement=jnp.maximum(first[0], second[0]))
+        if shell_method:
+            diagnostics["shell_charge_error"] = (first[1], second[1])
+        elif not spherical:
+            diagnostics["continuity"] = (first[1], second[1])
+        return result + (diagnostics,)
+    return result

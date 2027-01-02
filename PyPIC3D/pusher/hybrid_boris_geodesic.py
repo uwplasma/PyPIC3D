@@ -79,9 +79,8 @@ def gather_vector(field, locations, position, center_grid, vertex_grid,
     Gather a staggered tile-local vector field to ``position[..., 3]``.
 
     ``field[i]`` lives on the Yee location ``locations[i]``; the grids are the
-    cell-centered and vertex axes of the same tile.  Each component's shape
-    orders follow its own location, so an Esirkepov run gathers with the
-    energy-conserving Galerkin ordering.
+    cell-centered and vertex axes of the same tile. Cartesian Esirkepov
+    uses Galerkin ordering. Spherical gathers retain the full shape order.
     """
 
     x, y, z = (position[..., axis].reshape(-1) for axis in range(3))
@@ -165,6 +164,9 @@ def hybrid_boris_geodesic_push(
     metric_name = static_parameters.metric
     ntx, nty, ntz = particles.active.shape[:3]
     active_axes = particle_active_axes((ntx, nty, ntz), static_parameters.tile_shape)
+    if static_parameters.cartoon == "spherical":
+        # Cartoon fills transverse ghost cells for forces and off-axis midpoints.
+        active_axes = (True, True, True)
     inactive_axis_indices = (g, g, g)
     species_q_over_m = species_config.charge / species_config.mass
 

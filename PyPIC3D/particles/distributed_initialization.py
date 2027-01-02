@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from jax.sharding import NamedSharding
 
 from PyPIC3D.particles.particle_class import SpeciesConfig, TiledParticles
+from PyPIC3D.particles.particle_initialization import particle_update_mask
 from PyPIC3D.particles.particle_tile_communication import PARTICLE_STATE_TILE_SPEC, PARTICLE_ACTIVE_TILE_SPEC
 from PyPIC3D.utilities.grids import grid_domain_bounds
 
@@ -36,6 +37,7 @@ def load_distributed_particles(config, static, dynamic, *, chunk_size=262144):
     weight = 1.0
 
     for species, block in enumerate(blocks):
+        update_mask = particle_update_mask(block, static.cartoon == "spherical")
         if "N_particles" in block:
             n = int(block["N_particles"])
             per_cell = n / math.prod(shape)
@@ -86,7 +88,7 @@ def load_distributed_particles(config, static, dynamic, *, chunk_size=262144):
                              thermal_velocity=thermal_velocity, weight=weight,
                              x_bc=block.get("x_bc", "periodic"), y_bc=block.get("y_bc", "periodic"),
                              z_bc=block.get("z_bc", "periodic"),
-                             update_x=tuple(bool(block.get("update_" + axis, True)) for axis in "xyz")))
+                             update_x=update_mask))
 
     capacity = int(math.ceil(int(occupancy.max(initial=0))*float(static.particle_tile_capacity_factor)))
     local = {}

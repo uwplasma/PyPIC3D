@@ -1,3 +1,4 @@
+from PyPIC3D.relativity.core import GR_METRIC_SOLVERS
 import os
 import math
 from numbers import Integral
@@ -7,8 +8,8 @@ import jax
 import jax.numpy as jnp
 
 from PyPIC3D.relativity.field_state import densitize_vector
-from PyPIC3D.collisions.collisions import load_collisions_from_toml
-from PyPIC3D.particles.particle_initialization import load_particles_from_toml
+from PyPIC3D.collisions import load_collisions_from_toml
+from PyPIC3D.particles.particle_initialization import load_particles_from_toml, print_species_parameters
 from PyPIC3D.pusher.particle_push import seed_leapfrog_velocity
 from PyPIC3D.particles.particle_tile_communication import shard_tiled_particles
 from PyPIC3D.diagnostics.diagnostic_quantities import compute_energy_components
@@ -19,7 +20,6 @@ from PyPIC3D.utilities.simulation_helpers import (
     convert_to_jax_compatible,
     courant_condition,
     dark_photon_courant_condition,
-    make_dir,
     particle_sanity_check,
     print_stats,
 )
@@ -114,8 +114,7 @@ def validate_field_solver(solver):
 def _encode_current_calculation(current_calculation):
     if current_calculation not in ("j_from_rhov", "esirkepov", "GR_direct_deposition"):
         raise ValueError(
-            "Unsupported current_calculation. Use 'j_from_rhov', 'esirkepov', "
-            "or 'GR_direct_deposition'."
+            "Unsupported current_calculation. Use 'j_from_rhov', 'esirkepov', or 'GR_direct_deposition'."
         )
     if current_calculation == "esirkepov":
         return "esirkepov"
@@ -126,7 +125,7 @@ def _encode_current_calculation(current_calculation):
 
 def _validate_current_filter_contract(static_config):
     charge_conserving = static_config["current_calculation"] == "esirkepov"
-    gr_metric = static_config["solver"] in ("static_metric", "dynamic_metric")
+    gr_metric = static_config["solver"] in GR_METRIC_SOLVERS
     if gr_metric and static_config["filter_j"] != "none":
         if static_config.get("metric", "flat_cartesian") not in ("flat_cartesian", "numerical"):
             raise ValueError("Matched GR filtering requires a Cartesian metric")
@@ -146,17 +145,16 @@ def _validate_tiled_yee_configuration(static_config, dynamic_config):
     Keep the first tile-native PIC path tied to the kernels that exist today.
     """
 
-    if static_config["solver"] in ("static_metric", "dynamic_metric"):
+    if static_config["solver"] in GR_METRIC_SOLVERS:
         if static_config["current_calculation"] not in ("GR_direct_deposition", "esirkepov"):
             raise ValueError(
-                "GR solvers require current_calculation='GR_direct_deposition' "
-                "or current_calculation='esirkepov'"
+                "GR solvers require current_calculation='GR_direct_deposition' or 'esirkepov'"
             )
         if static_config["particle_pusher"] != "hybrid_boris_geodesic":
             raise ValueError("GR solvers require particle_pusher='hybrid_boris_geodesic'")
     elif static_config["current_calculation"] not in ("j_from_rhov", "esirkepov"):
         raise ValueError("Yee runtime currently supports current_calculation='j_from_rhov' or 'esirkepov'")
-    if static_config["solver"] not in ("static_metric", "dynamic_metric") and static_config["particle_pusher"] not in ("boris", "higuera_cary"):
+    if static_config["solver"] not in GR_METRIC_SOLVERS and static_config["particle_pusher"] not in ("boris", "higuera_cary"):
         raise ValueError("Yee runtime currently supports only particle_pusher='boris' or 'higuera_cary'")
     if static_config["filter_j"] not in ("none", "digital", "bilinear"):
         raise ValueError("Yee runtime currently supports only filter_j='none', filter_j='digital', or 'bilinear'")
@@ -184,7 +182,7 @@ def _validate_static_metric_conducting_widths(static_parameters, grid_shape):
     mirror images reach the opposite wall and the projection is no longer exact.
     """
 
-    if static_parameters.solver not in ("static_metric", "dynamic_metric"):
+    if static_parameters.solver not in GR_METRIC_SOLVERS:
         return
     g = int(static_parameters.guard_cells)
     for axis, (bc, cells) in enumerate(zip(static_parameters.boundary_conditions, grid_shape)):
@@ -299,6 +297,18 @@ def _apply_supergaussian_field_boundaries(static_config, supergaussian_config):
     for axis, sg_axis_active in zip(("x", "y", "z"), (sg_x, sg_y, sg_z)):
         if sg_axis_active and static_config["boundary_conditions"][axis] == BC_PERIODIC:
             static_config["boundary_conditions"][axis] = BC_CONDUCTING
+
+
+def cartoon_outer_radius(grid):
+    """Read the outer face radius from the supplied grid parameters, before defaults."""
+    if "x_min" in grid:
+        raise ValueError("Spherical Cartoon fixes the first center at dr/2. Omit x_min.")
+    if ("x_wind" in grid) == ("x_max" in grid):
+        raise ValueError("Spherical Cartoon requires exactly one of x_wind or x_max.")
+    radius = grid["x_wind"] if "x_wind" in grid else grid["x_max"]
+    if not math.isfinite(radius) or radius <= 0:
+        raise ValueError("Spherical Cartoon requires a finite positive outer radius.")
+    return radius
 
 
 def _resolve_axis_bounds(dynamic_config, axis):
@@ -472,7 +482,6 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         raise ValueError("plotting.particle_dump_stride must be a positive integer.")
 
     print(f"Initializing Simulation: { static_config['name'] }\n")
-    print(f"Using boundary conditions: x: {static_config['x_bc']}, y: {static_config['y_bc']}, z: {static_config['z_bc']}\n")
 
     solver = static_config["solver"]
     validate_field_solver(solver)
@@ -486,6 +495,13 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         raise ValueError("Multiprocess initialization currently supports solver='dynamic_metric'")
     if "metric" in config and not dynamic_metric:
         raise ValueError("[metric] initialization requires solver='dynamic_metric'")
+    # The radial grid is fixed before the BSSN initial data can be loaded.
+    metric_config = config.get("metric", {})
+    if not isinstance(metric_config, dict):
+        raise ValueError("[metric] must be a TOML table")
+    static_config["cartoon"] = metric_config.get("cartoon")
+    spherical = static_config["cartoon"] == "spherical"
+
     if static_metric:
         # Matched GR filtering constrains the metric and every field and particle
         # boundary, so it is opt-in rather than the inherited Yee default. The
@@ -510,10 +526,32 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         for key, value in (("C", 1.0), ("eps", 1.0), ("mu", 1.0), ("kb", 1.0)):
             if key not in config.get("simulation_parameters", {}) and key not in config.get("dynamic_parameters", {}):
                 dynamic_config[key] = value
+        direct = spherical and not static_config["lapse_deleting"]
         for key, value in (("particle_pusher", "hybrid_boris_geodesic"),
-                           ("current_calculation", "esirkepov"), ("filter_j", "none")):
+                           ("current_calculation", "GR_direct_deposition" if direct else "esirkepov"), ("filter_j", "none")):
             if key not in config.get("simulation_parameters", {}) and key not in config.get("static_parameters", {}):
                 static_config[key] = value
+    if spherical:
+        supplied = {**config.get("simulation_parameters", {}), **config.get("dynamic_parameters", {})}
+        radius = cartoon_outer_radius(supplied)
+        dr = radius / dynamic_config["Nx"]
+        # Parity fixes the inner face at r=0 and the first C node at dr/2.
+        dynamic_config.update(x_wind=radius, x_min=.5*dr, x_max=radius)
+        supplied.update(config.get("static_parameters", {}))
+        for name, value in (("Ny", 1), ("Nz", 1)):
+            if name in supplied and supplied[name] != value:
+                raise ValueError("Spherical Cartoon requires Ny=Nz=1")
+            dynamic_config[name] = value
+        for name, value in (("guard_cells", 4), ("x_bc", "constant"),
+                            ("y_bc", "periodic"), ("z_bc", "periodic"),
+                            ("particle_x_bc", "absorbing")):
+            if name not in supplied:
+                static_config[name] = value
+        for axis in ("y", "z"):
+            if axis + "_min" not in supplied:
+                dynamic_config[axis + "_min"] = 0.
+                dynamic_config[axis + "_max"] = dr
+    print(f"Using boundary conditions: x: {static_config['x_bc']}, y: {static_config['y_bc']}, z: {static_config['z_bc']}\n")
     if dark_matter:
         if any(static_config[axis + "_bc"] not in ("periodic", "conducting") for axis in "xyz"):
             raise ValueError("dark_matter_yee supports periodic or conducting field boundaries")
@@ -523,7 +561,8 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         raise ValueError("dark_field initial data requires solver='dark_matter_yee'")
     static_config["electrostatic"] = electrostatic
 
-    _resolve_axis_bounds(dynamic_config, "x")
+    if not spherical:
+        _resolve_axis_bounds(dynamic_config, "x")
     _resolve_axis_bounds(dynamic_config, "y")
     _resolve_axis_bounds(dynamic_config, "z")
 
@@ -693,12 +732,10 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
     )
     particles = particles._replace(key=jax.random.PRNGKey(int(config.get("simulation_parameters", {}).get("seed", 0))))
     particles = shard_tiled_particles(particles, static_parameters)
-    common_initial_particles = particles if dynamic_metric and static_parameters.lapse_deleting else None
-    if static_parameters.lapse_deleting and not dynamic_metric:
-        # Initial output and leapfrog histories must use the surviving ensemble.
+    # Folding and capture change the saved ensemble. Keep the momenta from before the leapfrog seed.
+    common_initial_particles = particles if spherical or (dynamic_metric and static_parameters.lapse_deleting) else None
+    if static_metric and static_parameters.lapse_deleting:
         particles = lapse_deleting(particles, metric, static_parameters, dynamic_parameters)
-    # Dynamic initialization transfers the original charge cloud to punctures
-    # after constructing D, before seeding its staggered field histories.
     plotting_parameters = {
         **plotting_parameters,
         "particle_species_names": particle_species_names,
@@ -715,7 +752,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
 
     print_stats(static_parameters, dynamic_parameters)
 
-    if particle_metadata:
+    if particle_metadata and not spherical:
         plasma_parameters = build_plasma_parameters_dict(static_parameters, dynamic_parameters, particle_metadata[0])
     else:
         plasma_parameters = {}
@@ -846,7 +883,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
 
     if dynamic_metric:
         from PyPIC3D.solvers.GR_yee.time_loop_dynamical_relativity import time_loop_dynamical_relativity
-        print("Using dynamic_metric BSSN-PIC solver (Gaussian units, c=1)")
+        print(f"Using {solver} BSSN-PIC solver (Gaussian units, c=1)")
         evolve_loop = time_loop_dynamical_relativity
     elif static_metric:
         print(f"Using static_metric solver with {static_parameters.metric} metric")
@@ -862,7 +899,7 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
         evolve_loop = time_loop_electrodynamic
 
     if static_config["current_calculation"] == "esirkepov":
-        print("Using Esirkepov current calculation method")
+        print("Using spherical shell Esirkepov current" if spherical else "Using Esirkepov current calculation method")
     elif static_config["current_deposition"] == "GR_direct":
         print(f"Using GR direct current calculation method with filter: {static_config['filter_j']}")
     elif static_config["current_calculation"] == "j_from_rhov":
@@ -880,9 +917,22 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
             particles, species_config, fields, static_parameters, dynamic_parameters,
         )
         if common_initial_particles is not None:
-            # Capture changes only activity at t=0. Save the retained ensemble
-            # with its original common-time momenta, before the backward seed.
+            # Save survivors with their common-time momenta, before the backward seed.
+            if spherical:
+                from PyPIC3D.relativity.spherical_symmetry import fold_particles
+                common_initial_particles = fold_particles(common_initial_particles)
             common_initial_particles = common_initial_particles._replace(active=particles.active)
+            if spherical and particle_metadata:
+                from PyPIC3D.utilities.spherical_plasma_quantities import (
+                    spherical_plasma_quantities, build_spherical_plasma_parameters_dict,
+                )
+                n, T, vth = spherical_plasma_quantities(
+                    common_initial_particles, species_config, fields[6], static_parameters, dynamic_parameters)
+                plasma_parameters = build_spherical_plasma_parameters_dict(
+                    common_initial_particles, species_config, dynamic_parameters, n, T, vth)
+                for i, metadata in enumerate(particle_metadata):
+                    print(f"\nInitializing particle species: {metadata['name']}")
+                    print_species_parameters(metadata, dynamic_parameters, n[i], T[i], vth[i], spherical=True)
             if not distributed:
                 plot_initial_tiled_histograms(
                     common_initial_particles, particle_species_names, dynamic_parameters,
@@ -891,7 +941,8 @@ def initialize_simulation(toml_file, *, bssn_state=None, bssn_evolution_paramete
                 write_openpmd_initial_particles(
                     common_initial_particles, static_parameters, dynamic_parameters,
                     static_parameters.output_dir, species_config=species_config,
-                    species_names=particle_species_names, metric=fields[6])
+                    species_names=particle_species_names, metric=fields[6],
+                    particle_dump_stride=particle_dump_stride)
         print_bssn_constraints("Initial", particles, species_config, fields,
                                static_parameters, dynamic_parameters)
     elif static_metric:

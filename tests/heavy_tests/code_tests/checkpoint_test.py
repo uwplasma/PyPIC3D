@@ -3,6 +3,7 @@
 from ast import literal_eval
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import importlib.util
 import os
 from pathlib import Path
 import signal
@@ -40,15 +41,28 @@ class CheckpointEvolutionTests(unittest.TestCase):
             self.assertTrue(bool(jnp.array_equal(a, b)), path)
 
     def interrupt(self, config, **kwargs):
-        # Deliver SIGINT during the first update, before the GR baseline write.
-        check = driver._raise_if_tiled_particles_overflowed
+        if config.get("metric", {}).get("cartoon") == "spherical":
+            # Cartoon defers overflow checks until the sample buffer drains.
+            iterate = driver.CheckpointSteps.__iter__
 
-        def interrupt_step(fields):
-            signal.raise_signal(signal.SIGINT)
-            check(fields)
+            def interrupt_step(steps):
+                for step in iterate(steps):
+                    yield step
+                    signal.raise_signal(signal.SIGINT)
+
+            interrupt = patch.object(driver.CheckpointSteps, "__iter__", interrupt_step)
+        else:
+            # Deliver SIGINT during the first update, before the GR baseline write.
+            check = driver._raise_if_tiled_particles_overflowed
+
+            def interrupt_check(fields):
+                signal.raise_signal(signal.SIGINT)
+                check(fields)
+
+            interrupt = patch.object(driver, "_raise_if_tiled_particles_overflowed", interrupt_check)
 
         previous = signal.getsignal(signal.SIGINT)
-        with patch.object(driver, "_raise_if_tiled_particles_overflowed", interrupt_step):
+        with interrupt:
             with self.assertRaises(SystemExit) as stopped:
                 driver.run_PyPIC3D(config, **kwargs)
         self.assertEqual(stopped.exception.code, 130)
@@ -94,6 +108,22 @@ class CheckpointEvolutionTests(unittest.TestCase):
             self.assertTrue(bool(jnp.array_equal(jnp.asarray([v for _, v in rows]),
                                                  jnp.asarray([v for _, v in expected]))), path.name)
         return result
+
+    @unittest.skipUnless(importlib.util.find_spec("JAX_BSSN"), "Requires JAX_BSSN")
+    def test_spherical_cartoon(self):
+        # Stop with one buffered sample, then again on the snapshot boundary.
+        config = dict(metric=dict(cartoon="spherical"), plotting=dict(plotting_interval=2),
+                      particle1=dict(name="shell", N_particles=1, initial_x=.55, initial_vx=.02,
+                                     initial_vy=0., initial_vz=0., temperature=0.,
+                                     charge=.01, mass=1., weight=1.e-5),
+                      simulation_parameters=dict(solver="dynamic_metric", Nx=24, x_wind=2.4,
+                                                 current_calculation="esirkepov", Nt=3, dt=.01))
+        self.compare_run(config, repeat=True)
+        data = self.root / "resumed" / "data"
+        for name, steps in (("max_cell_displacement", [1, 2, 3]), ("shell_charge_error_max", [1, 2, 3]),
+                            ("gauss_max", [0, 2, 3])):
+            times = [float(row.split(",")[0]) for row in (data / (name + ".txt")).read_text().splitlines()]
+            assert jnp.allclose(jnp.array(times), .01 * jnp.array(steps), rtol=0., atol=1.e-14)
 
     def test_dynamic_metric_work_energy(self):
         try:

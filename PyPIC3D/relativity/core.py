@@ -4,6 +4,9 @@ import jax
 import jax.numpy as jnp
 
 
+GR_METRIC_SOLVERS = ("static_metric", "dynamic_metric")
+
+
 D_FIELD_LOCATIONS = (("V", "C", "C"), ("C", "V", "C"), ("C", "C", "V"))
 B_FIELD_LOCATIONS = (("C", "V", "V"), ("V", "C", "V"), ("V", "V", "C"))
 
